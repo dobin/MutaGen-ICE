@@ -43,18 +43,27 @@ class OpenCodeDriver:
         executable: str = "opencode",
         work_dir: Path | None = None,
         artifacts_dir: Path | None = None,
+        standalone: bool = True,
     ):
         self.timeout_s = timeout_s
         self.model = model
         self.executable = shutil.which(executable) or executable
         self.work_dir = work_dir
         self.artifacts_dir = artifacts_dir
+        # Run against a private server instead of the shared background service.
+        # The shared service caches config per location (directory), so when
+        # `.mutagen` is deleted and recreated at the same path, agents installed
+        # afterwards are invisible until the service restarts.
+        self.standalone = standalone
         self._run_no = 0
 
     def run(self, workdir: Path, agent: str, instruction: str, context_file: Path | None = None) -> str:
         if self.work_dir is not None:
             install_agents(self.work_dir)
-        cmd = [self.executable, "run", "--format", "json", "--agent", agent]
+        cmd = [self.executable]
+        if self.standalone:
+            cmd.append("--standalone")
+        cmd += ["run", "--format", "json", "--agent", agent]
         if self.model:
             cmd += ["--model", self.model]
         if context_file:

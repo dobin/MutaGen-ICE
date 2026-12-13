@@ -115,7 +115,10 @@ def test_error_messages_from_stdout_events():
 def test_driver_reports_agent_error_from_stdout(tmp_path, monkeypatch):
     import mutagen_ice.opencode as oc
 
+    commands = []
+
     def fake_run(cmd, **kwargs):
+        commands.append(cmd)
         stdout = '{"type":"error","error":{"message":"Agent not found: \\"analyst\\""}}\n'
         return subprocess.CompletedProcess(cmd, 1, stdout=stdout, stderr="")
 
@@ -128,6 +131,10 @@ def test_driver_reports_agent_error_from_stdout(tmp_path, monkeypatch):
     assert 'Agent not found: "analyst"' in msg
     assert "output:" in msg
     assert list((tmp_path / "artifacts").glob("agent_analyst_*.jsonl"))
+    # A private server per run avoids the shared service's stale per-location
+    # config cache after `.mutagen` has been deleted and recreated.
+    assert commands == [[driver.executable, "--standalone", "run", "--format", "json", "--agent", "analyst",
+                         "--", "analyse"]]
 
 
 def test_install_agents_into_work_dir(tmp_path):

@@ -72,6 +72,14 @@ class Orchestrator:
                 self.db.set_best_commit(cfg.project_id, best)
         return best
 
+    def _build_and_test(self, workdir: Path) -> tuple[StepResult, StepResult]:
+        cfg = self.cfg
+        build = run_step(cfg.build_command, workdir, cfg.step_timeout_s)
+        if build.ok and cfg.exe_path and not (workdir / cfg.exe_path).is_file():
+            build = StepResult(False, f"build succeeded but exe not produced: {cfg.exe_path}")
+        tests = run_step(cfg.test_command, workdir, cfg.step_timeout_s) if build.ok else StepResult(False, "")
+        return build, tests
+
     def _iterate(
         self, exp_id: int, iteration: int, best: str, baseline: OracleResult | None
     ) -> tuple[str | None, OracleResult | None]:
@@ -83,6 +91,12 @@ class Orchestrator:
         base_wt = self.git.create_worktree(f"base-{exp_id:04d}", best)
         try:
             if baseline is None:
+                build, tests = self._build_and_test(base_wt)
+                if not (build.ok and tests.ok):
+                    raise RuntimeError(
+                        f"baseline build/test failed for {best[:10]}:\n"
+                        f"{build.output or tests.output}"
+                    )
                 baseline = self.oracle.run(best, base_wt, "exploration")
                 db.record_oracle_run(
                     exp_id, best, "exploration", baseline.metrics,
@@ -137,10 +151,7 @@ class Orchestrator:
                 raise RuntimeError("implementer made no changes")
 
             # 4. Build and test
-            build = run_step(cfg.build_command, cand_wt, cfg.step_timeout_s)
-            if build.ok and cfg.exe_path and not (cand_wt / cfg.exe_path).is_file():
-                build = StepResult(False, f"build succeeded but exe not produced: {cfg.exe_path}")
-            tests = run_step(cfg.test_command, cand_wt, cfg.step_timeout_s) if build.ok else StepResult(False, "")
+            build, tests = self._build_and_test(cand_wt)
             db.update_experiment(exp_id, state="BUILD_AND_TEST")
 
             candidate_commit = self.git.commit_all(cand_wt, f"mutagen-ice experiment {exp_id}: {hypothesis['hypothesis'][:60]}")
@@ -176,6 +187,10 @@ class Orchestrator:
             decision_reason=ev.reason,
         )
         log.info("experiment %d %s: %s", exp_id, "ACCEPTED" if ev.accepted else "REJECTED", ev.reason)
+        if not build.ok:
+            log.error("experiment %d build failed:\n%s", exp_id, build.output)
+        elif not tests.ok:
+            log.error("experiment %d tests failed:\n%s", exp_id, tests.output)
         if ev.accepted:
             return candidate_commit, candidate  # verification run becomes the next baseline
         return best, baseline

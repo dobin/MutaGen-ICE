@@ -11,8 +11,8 @@ from mutagen_ice.config import Config
 from mutagen_ice.db import Database
 from mutagen_ice.evaluation import evaluate
 from mutagen_ice.gitmgr import GitManager
-from mutagen_ice.opencode import extract_text
-from mutagen_ice.oracle import CommandOracle, Oracle, OracleResult, _normalize_metrics
+from mutagen_ice.opencode import AgentError, OpenCodeDriver, _error_messages, extract_text, install_agents
+from mutagen_ice.oracle import CommandOracle, Oracle, OracleError, OracleResult, _normalize_metrics
 from mutagen_ice.orchestrator import Orchestrator
 
 
@@ -60,10 +60,78 @@ def test_command_oracle_accepts_detonate_json(tmp_path):
     assert result.correctness_passed
 
 
+def test_command_oracle_reports_stdout_json_error(tmp_path):
+    script = (
+        "import json, sys; print(json.dumps(dict(status='error', detected=False, "
+        "alerts=[], error='File not found: C:/x/app.exe'))); sys.exit(1)"
+    )
+    oracle = CommandOracle([sys.executable, "-c", script], tmp_path / "artifacts")
+    with pytest.raises(OracleError) as err:
+        oracle.run("deadbeef", tmp_path, "exploration")
+    msg = str(err.value)
+    assert "oracle exited 1" in msg
+    assert "File not found: C:/x/app.exe" in msg  # the real reason from stdout
+    assert "artifact:" in msg
+
+
+def test_command_oracle_fails_on_status_error_even_with_exit_zero(tmp_path):
+    script = (
+        "import json; print(json.dumps(dict(status='error', detected=False, "
+        "alerts=[], error='server unreachable')))"
+    )
+    oracle = CommandOracle([sys.executable, "-c", script], tmp_path / "artifacts")
+    with pytest.raises(OracleError, match="status=error") as err:
+        oracle.run("deadbeef", tmp_path, "exploration")
+    assert "server unreachable" in str(err.value)
+
+
+def test_command_oracle_preflights_missing_exe(tmp_path):
+    oracle = CommandOracle(
+        [sys.executable, "-c", "print('should not run')"],
+        tmp_path / "artifacts",
+        exe_path="x64/Release/app.exe",
+    )
+    with pytest.raises(OracleError, match="exe not found"):
+        oracle.run("deadbeef", tmp_path, "exploration")
+
+
 def test_extract_text():
     out = '{"type":"text","part":{"text":"hello"}}\nnoise\n{"type":"step"}'
     assert extract_text(out) == "hello"
     assert extract_text("plain") == "plain"
+
+
+def test_error_messages_from_stdout_events():
+    out = (
+        '{"type":"text","part":{"text":"working"}}\n'
+        '{"type":"error","error":{"type":"unknown","message":"Agent not found: \\"analyst\\""}}\n'
+    )
+    assert _error_messages(out) == ['Agent not found: "analyst"']
+
+
+def test_driver_reports_agent_error_from_stdout(tmp_path, monkeypatch):
+    import mutagen_ice.opencode as oc
+
+    def fake_run(cmd, **kwargs):
+        stdout = '{"type":"error","error":{"message":"Agent not found: \\"analyst\\""}}\n'
+        return subprocess.CompletedProcess(cmd, 1, stdout=stdout, stderr="")
+
+    monkeypatch.setattr(oc.subprocess, "run", fake_run)
+    driver = OpenCodeDriver(work_dir=tmp_path, artifacts_dir=tmp_path / "artifacts")
+    with pytest.raises(AgentError) as err:
+        driver.run(tmp_path, "analyst", "analyse")
+    msg = str(err.value)
+    assert "agent 'analyst' failed (1)" in msg
+    assert 'Agent not found: "analyst"' in msg
+    assert "output:" in msg
+    assert list((tmp_path / "artifacts").glob("agent_analyst_*.jsonl"))
+
+
+def test_install_agents_into_work_dir(tmp_path):
+    target = install_agents(tmp_path)
+    assert (target / "analyst.md").is_file()
+    assert (target / "implementer.md").is_file()
+    assert target.parent.name == ".opencode"
 
 
 class FakeOracle(Oracle):

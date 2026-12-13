@@ -82,7 +82,14 @@ class CommandOracle(Oracle):
         self.exe_path = exe_path
 
     def run(self, commit: str, workdir: Path, run_type: str) -> OracleResult:
-        exe = str(workdir / self.exe_path) if self.exe_path else ""
+        exe_path = workdir / self.exe_path if self.exe_path else None
+        if exe_path is not None and not exe_path.is_file():
+            raise OracleError(
+                f"exe not found: {exe_path}\n"
+                f"the oracle would test a missing binary; build {workdir} first "
+                f"or check exe_path in config (currently {self.exe_path!r})"
+            )
+        exe = str(exe_path) if exe_path else ""
         cmd = [
             a.format(workdir=str(workdir), commit=commit, run_type=run_type, exe=exe)
             for a in self.command
@@ -92,20 +99,74 @@ class CommandOracle(Oracle):
                 cmd, cwd=workdir, capture_output=True, text=True, encoding="utf-8", timeout=self.timeout_s
             )
         except subprocess.TimeoutExpired as e:
-            raise OracleError(f"oracle timed out after {self.timeout_s}s") from e
+            raise OracleError(
+                f"oracle timed out after {self.timeout_s}s\n"
+                f"command: {subprocess.list2cmdline(cmd)}\ncwd: {workdir}"
+            ) from e
+        except FileNotFoundError as e:
+            raise OracleError(
+                f"oracle command not found: {cmd[0]!r} (cwd: {workdir}); "
+                f"is it on PATH or is the path in oracle_command correct?"
+            ) from e
         self.artifacts_dir.mkdir(parents=True, exist_ok=True)
         raw = self.artifacts_dir / f"oracle_{commit[:12]}_{run_type}.txt"
         raw.write_text(f"{r.stdout}\n--- stderr ---\n{r.stderr}", encoding="utf-8")
+
         if r.returncode != 0:
-            raise OracleError(f"oracle exited {r.returncode}: {r.stderr.strip()[-500:]}")
+            raise OracleError(
+                f"oracle exited {r.returncode}\n{self._failure_context(r, cmd, workdir, raw)}"
+            )
         try:
             metrics = _normalize_metrics(_last_json_object(r.stdout))
         except (ValueError, TypeError) as e:
-            raise OracleError(f"oracle output is not valid metrics JSON: {e}") from e
+            raise OracleError(
+                f"oracle output is not valid metrics JSON: {e}\n"
+                f"{self._failure_context(r, cmd, workdir, raw)}"
+            ) from e
+        if metrics.get("status") == "error":
+            raise OracleError(
+                "oracle reported status=error\n"
+                f"{self._failure_context(r, cmd, workdir, raw)}"
+            )
         env = metrics.pop("environment", None)
         return OracleResult(
             commit=commit, metrics=metrics, raw_path=str(raw), environment=env if isinstance(env, dict) else {}
         )
+
+    @staticmethod
+    def _failure_context(r: subprocess.CompletedProcess, cmd: list[str], workdir: Path, raw: Path) -> str:
+        """Everything needed to debug a failed oracle run, including the JSON error field."""
+        lines = [
+            f"command: {subprocess.list2cmdline(cmd)}",
+            f"cwd: {workdir}",
+            f"exit code: {r.returncode}",
+            f"artifact: {raw}",
+        ]
+        detail = _json_error_detail(r.stdout)
+        if detail:
+            lines.append(f"oracle error: {detail}")
+        if r.stderr.strip():
+            lines.append(f"stderr:\n{_tail(r.stderr)}")
+        if r.stdout.strip():
+            lines.append(f"stdout:\n{_tail(r.stdout)}")
+        return "\n".join(lines)
+
+
+def _json_error_detail(stdout: str) -> str:
+    """Extract `error`/`message`/`status` from detonate.py JSON, if it printed any."""
+    try:
+        obj = _last_json_object(stdout)
+    except ValueError:
+        return ""
+    found = [str(obj[k]) for k in ("error", "message") if obj.get(k)]
+    if not found and obj.get("status"):
+        found.append(f"status={obj['status']}")
+    return "; ".join(found)
+
+
+def _tail(text: str, limit: int = 2000) -> str:
+    text = text.strip()
+    return text if len(text) <= limit else "..." + text[-limit:]
 
 
 def _normalize_metrics(metrics: dict) -> dict:

@@ -10,8 +10,9 @@ best commit -> oracle (exploration) -> analyst hypothesis -> implementer in git 
 ```
 
 ## Setup
-1. Nothing to copy for the agents: `agents/*.md` stay in this repo and are loaded via `OPENCODE_CONFIG_DIR`,
-   which MutaGen-ICE sets when invoking `opencode`.
+1. Nothing to copy for the agents: `agents/*.md` stay in this repo. On each agent run MutaGen-ICE copies
+   them to `<work_dir>/.opencode/agents/`, where `opencode` (started in a worktree below `<work_dir>`)
+   discovers them.
 2. Copy `config.example.json` to `config.json`, edit it. `source_path` is your original project; `init`
    copies it to `<work_dir>/repo` (the working copy), and `exe_path` is the built exe relative to the repo root.
    `oracle_command` is your existing harness; it is run

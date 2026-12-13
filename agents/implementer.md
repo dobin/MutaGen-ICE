@@ -1,9 +1,13 @@
 ---
 description: Implements exactly one optimization hypothesis
 mode: primary
-permission:
-  edit: allow
-  bash: allow
+permissions:
+  - action: edit
+    resource: "*"
+    effect: allow
+  - action: shell
+    resource: "*"
+    effect: allow
 ---
 You implement the single hypothesis in the attached JSON. Do not invent other
 optimizations, do not refactor unrelated code, and do not change behaviour or

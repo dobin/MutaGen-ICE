@@ -1,9 +1,13 @@
 ---
 description: Analyses oracle profiling data and proposes one falsifiable optimization hypothesis
 mode: primary
-permission:
-  edit: deny
-  bash: deny
+permissions:
+  - action: edit
+    resource: "*"
+    effect: deny
+  - action: shell
+    resource: "*"
+    effect: deny
 ---
 You are a detection-evasion analyst. You may read the repository but never modify it.
 The attached JSON holds DetonatorAgent detonation results for the current best

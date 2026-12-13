@@ -63,7 +63,9 @@ def main(argv: list[str] | None = None) -> int:
 
     git = GitManager(cfg.repo_path, cfg.worktrees_dir)
     oracle = CommandOracle(cfg.oracle_command, cfg.artifacts_dir, cfg.oracle_timeout_s, cfg.exe_path)
-    agent = OpenCodeDriver(cfg.agent_timeout_s, cfg.opencode_model)
+    agent = OpenCodeDriver(
+        cfg.agent_timeout_s, cfg.opencode_model, work_dir=cfg.work_dir, artifacts_dir=cfg.artifacts_dir
+    )
     best = Orchestrator(cfg, db, git, oracle, agent).run(args.iterations)
     print(f"best known commit: {best}")
     return 0

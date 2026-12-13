@@ -15,6 +15,7 @@ from mutagen_ice.gitmgr import GitManager
 from mutagen_ice.opencode import AgentError, OpenCodeDriver, _error_messages, extract_text, install_agents
 from mutagen_ice.oracle import CommandOracle, Oracle, OracleError, OracleResult, _normalize_metrics
 from mutagen_ice.orchestrator import Orchestrator, describe_result
+from mutagen_ice.setup import reset_project
 
 
 def A(title, severity="High", category="process", source="test"):
@@ -154,6 +155,34 @@ def test_describe_result_includes_detection_details():
     assert "RegAsr" in text
     assert "detectionStage=execution" in text
     assert "No pid aquired" in text
+
+
+def test_reset_keeps_imported_repo_and_clears_state(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git(repo, "init", "-q")
+    (repo / "x.txt").write_text("orig")
+    git(repo, "add", "-A")
+    git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
+
+    cfg = Config(project_id="p", repo_path=repo, work_dir=tmp_path / "work", oracle_command=[])
+    g = GitManager(repo, cfg.worktrees_dir)
+    start = g.resolve("HEAD")
+    g.create_worktree("base-0001", start)
+    g.tag("experiment-0001", start)
+    Database(cfg.db_path).close()
+    cfg.artifacts_dir.mkdir(parents=True)
+    (cfg.artifacts_dir / "a.txt").write_text("a")
+
+    removed = reset_project(cfg, g)
+
+    assert removed
+    assert not cfg.worktrees_dir.exists()
+    assert not cfg.artifacts_dir.exists()
+    assert not cfg.db_path.exists()
+    assert g.mutagen_refs() == []
+    assert g.resolve("HEAD") == start  # imported repo kept, base commit intact
+    assert (repo / "x.txt").read_text() == "orig"
 
 
 class FakeOracle(Oracle):

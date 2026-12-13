@@ -11,7 +11,7 @@ from .gitmgr import GitManager
 from .opencode import OpenCodeDriver
 from .oracle import CommandOracle
 from .orchestrator import Orchestrator, run_step
-from .setup import delete_project, init_and_test
+from .setup import delete_project, init_and_test, reset_project
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -27,6 +27,11 @@ def main(argv: list[str] | None = None) -> int:
     d = sub.add_parser("delete", help="delete a project: registered config + work_dir (working copy, db)")
     d.add_argument("config", help="project name or config file")
     d.add_argument("-y", "--yes", action="store_true", help="don't ask for confirmation")
+    x = sub.add_parser(
+        "reset", help="delete test artefacts (db, artifacts, worktrees, candidate refs), keep imported project"
+    )
+    x.add_argument("config", help="project name or config file")
+    x.add_argument("-y", "--yes", action="store_true", help="don't ask for confirmation")
     args = p.parse_args(argv)
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -38,6 +43,19 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         for r in delete_project(cfg):
             print(f"deleted {r}")
+        return 0
+
+    if args.cmd == "reset":
+        prompt = (
+            f"Remove experiments, artifacts, worktrees and candidate refs for '{cfg.project_id}' "
+            f"in {cfg.work_dir} (keeping {cfg.repo_path} and the project registration)? [y/N] "
+        )
+        if not args.yes and input(prompt).lower() != "y":
+            print("aborted")
+            return 1
+        for r in reset_project(cfg, GitManager(cfg.repo_path, cfg.worktrees_dir)):
+            print(f"removed {r}")
+        print(f"reset OK: kept imported repo {cfg.repo_path} and project '{cfg.project_id}'")
         return 0
 
     if args.cmd == "init":

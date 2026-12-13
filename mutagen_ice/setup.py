@@ -26,26 +26,65 @@ def resolve_tool(cmd: list[str]) -> list[str]:
     return cmd
 
 
-def delete_project(cfg: Config) -> list[str]:
-    """Remove the registered config and the work_dir (working copy, db, artifacts). Never touches source_path."""
+def _rmtree(path: Path) -> None:
+    """rmtree that copes with read-only files (git objects on Windows)."""
     import os
     import stat
 
-    def _rw(func, p, _exc):  # git objects are read-only on Windows
+    def _rw(func, p, _exc):
         os.chmod(p, stat.S_IWRITE)
         func(p)
 
+    shutil.rmtree(path, onerror=_rw)
+
+
+def delete_project(cfg: Config) -> list[str]:
+    """Remove the registered config and the work_dir (working copy, db, artifacts). Never touches source_path."""
     work = cfg.work_dir.resolve()
     if cfg.source_path and (work == cfg.source_path.resolve() or work in cfg.source_path.resolve().parents):
         raise RuntimeError(f"refusing to delete {work}: it contains source_path")
     removed = []
     if work.exists():
-        shutil.rmtree(work, onerror=_rw)
+        _rmtree(work)
         removed.append(str(work))
     reg = PROJECTS_DIR / cfg.project_id
     if reg.exists():
-        shutil.rmtree(reg, onerror=_rw)
+        _rmtree(reg)
         removed.append(str(reg))
+    return removed
+
+
+def reset_project(cfg: Config, git: GitManager) -> list[str]:
+    """Delete experiment state so the loop starts fresh, keeping the imported working copy.
+
+    Removes the experiments db, artifacts, worktrees and the candidate
+    `refs/mutagen/*` refs. Keeps `<work_dir>/repo` and the registered project
+    config, so `run <project>` works again without re-running `init`.
+    """
+    removed: list[str] = []
+    has_repo = (cfg.repo_path / ".git").exists()
+
+    if cfg.worktrees_dir.exists():
+        if has_repo:
+            for wt in sorted(cfg.worktrees_dir.iterdir()):
+                if wt.is_dir():
+                    git.remove_worktree(wt)
+        _rmtree(cfg.worktrees_dir)
+        removed.append(str(cfg.worktrees_dir))
+    if cfg.artifacts_dir.exists():
+        _rmtree(cfg.artifacts_dir)
+        removed.append(str(cfg.artifacts_dir))
+    for suffix in ("", "-wal", "-shm", "-journal"):
+        db_file = Path(str(cfg.db_path) + suffix)
+        if db_file.exists():
+            db_file.unlink()
+            removed.append(str(db_file))
+    if has_repo:
+        refs = git.mutagen_refs()
+        for ref in refs:
+            git.delete_ref(ref)
+        if refs:
+            removed.append(f"{len(refs)} ref(s) refs/mutagen/* in {cfg.repo_path}")
     return removed
 
 

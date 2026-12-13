@@ -56,5 +56,12 @@ class GitManager:
         """Keep a ref so candidate commits survive worktree removal and gc."""
         self._git("update-ref", f"refs/mutagen/{name}", commit)
 
+    def delete_ref(self, ref: str) -> None:
+        self._git("update-ref", "-d", ref)
+
+    def mutagen_refs(self) -> list[str]:
+        out = self._git("for-each-ref", "--format=%(refname)", "refs/mutagen/")
+        return [r for r in out.splitlines() if r.strip()]
+
     def diff(self, base: str, head: str) -> str:
         return self._git("diff", base, head)

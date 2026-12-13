@@ -27,7 +27,9 @@ best commit -> oracle (exploration) -> analyst hypothesis -> implementer in git 
    you can use the project name instead of the file: `python -m mutagen_ice.cli run SimpleTestApp` ·
    `... history SimpleTestApp`. Any command also still accepts a config file path.
    `... delete SimpleTestApp [-y]` removes the registered config and the work_dir (working copy, db); the
-   original `source_path` is never touched.
+   original `source_path` is never touched. `... reset SimpleTestApp [-y]` deletes the experiment db,
+   artifacts, worktrees and candidate refs but keeps the imported working copy and registration, so the
+   next `run` starts from a clean slate.
 
 State lives in `<work_dir>`: `experiments.db` (projects, experiments, oracle_runs),
 `artifacts/` (oracle raw output, hypotheses, patches), `worktrees/` (temporary). Each candidate

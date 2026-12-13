@@ -27,7 +27,7 @@ best commit -> oracle (exploration) -> analyst hypothesis -> implementer in git 
    you can use the project name instead of the file: `python -m mutagen_ice.cli run SimpleTestApp` ·
    `... history SimpleTestApp`. Any command also still accepts a config file path.
    `... history <project> --table` prints an overview table of all experiments (baseline detection,
-   bottleneck, hypothesis, implementation, candidate verification); `... run <project> --table` prints
+   detection trigger, hypothesis, implementation, candidate verification); `... run <project> --table` prints
    the same table after the loop finishes.
    `... delete SimpleTestApp [-y]` removes the registered config and the work_dir (working copy, db); the
    original `source_path` is never touched. `... reset SimpleTestApp [-y]` deletes the experiment db,

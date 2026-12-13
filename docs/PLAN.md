@@ -15,7 +15,7 @@ system working. Add tests in `tests/test_phase1.py` (or `test_phaseN.py`) with a
 ## Phase 2 — Better analysis
 
 ### 2.1 Structured, falsifiable hypothesis schema
-- Define a `Hypothesis` dataclass/JSON schema in a new `mutagen_ice/hypothesis.py`: `bottleneck`, `evidence[]`,
+- Define a `Hypothesis` dataclass/JSON schema in a new `mutagen_ice/hypothesis.py`: `detection_trigger`, `evidence[]`,
   `why_slow`, `proposed_change`, `expected_effect{runtime,memory,...}` (with numeric `expected_runtime_gain_pct`),
   `confidence`, `risks[]`, `falsification` (measurable "proves wrong" criterion), `no_optimization`/`reason`.
 - Replace `REQUIRED_HYPOTHESIS_KEYS` in `orchestrator.py` with `validate_hypothesis()`; on invalid output re-prompt the
@@ -109,8 +109,8 @@ analyst sees what already failed.
 - Done: the loop terminates for a reason that is logged and stored.
 
 ### 4.3 Knowledge base from past experiments
-- `knowledge.py`: generates a compact summary (successful patterns, failed hypotheses with causes, known bottleneck
-  characteristics such as "allocation-bound") from DB; injected into analyst context. Persist to
+- `knowledge.py`: generates a compact summary (successful patterns, failed hypotheses with causes, known detection
+  triggers such as "payload encryption") from DB; injected into analyst context. Persist to
   `<work_dir>/knowledge.md` so it is human-readable/editable; optional cross-project reuse via a shared file.
 - Done: analyst stops proposing already-refuted ideas (verified by a test with a fake agent receiving the context).
 

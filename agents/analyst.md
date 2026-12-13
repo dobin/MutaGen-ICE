@@ -18,7 +18,7 @@ current best version.
 
 Reply with ONE JSON object and nothing after it:
 {
-  "bottleneck": "what exactly triggers detection",
+  "detection_trigger": "what exactly triggers detection",
   "evidence": ["facts from the detonation result supporting this"],
   "why_slow": "why the current code is detected",
   "hypothesis": "one single evasion hypothesis",

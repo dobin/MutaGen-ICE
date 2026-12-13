@@ -9,7 +9,7 @@ from typing import Any, Sequence
 _COLUMNS: tuple[tuple[str, int], ...] = (
     ("iter", 4),
     ("detection", 30),
-    ("bottleneck", 32),
+    ("detection trigger", 32),
     ("hypothesis", 42),
     ("implementation", 32),
     ("verification", 32),
@@ -65,11 +65,11 @@ def _hypothesis(experiment: dict) -> dict | None:
     return value if isinstance(value, dict) else None
 
 
-def _bottleneck_cell(experiment: dict) -> str:
+def _detection_trigger_cell(experiment: dict) -> str:
     hyp = _hypothesis(experiment)
     if not hyp:
         return "-"
-    return _one_line(hyp.get("bottleneck") or "-", limit=200)
+    return _one_line(hyp.get("detection_trigger") or "-", limit=200)
 
 
 def _hypothesis_cell(experiment: dict) -> str:
@@ -173,7 +173,7 @@ def format_experiments_table(experiments: Sequence[dict]) -> str:
         [
             str(experiment.get("iteration")),
             detection_summary(experiment.get("exploration_result")),
-            _bottleneck_cell(experiment),
+            _detection_trigger_cell(experiment),
             _hypothesis_cell(experiment),
             _implementation_cell(experiment),
             _verification_cell(experiment),

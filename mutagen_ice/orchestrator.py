@@ -16,7 +16,7 @@ from .oracle import Oracle, OracleError, OracleResult
 
 log = logging.getLogger("mutagen_ice")
 
-REQUIRED_HYPOTHESIS_KEYS = ("bottleneck", "hypothesis", "proposed_change", "falsification")
+REQUIRED_HYPOTHESIS_KEYS = ("detection_trigger", "hypothesis", "proposed_change", "falsification")
 
 
 @dataclass

@@ -173,14 +173,14 @@ def test_format_experiments_table_shows_pipeline(monkeypatch):
     experiment = {
         "iteration": 1,
         "exploration_result": json.dumps({"detected": True, "alerts": [A("Bad")]}),
-        "hypothesis": json.dumps({"bottleneck": "payload blob", "hypothesis": "encrypt it"}),
+        "hypothesis": json.dumps({"detection_trigger": "payload blob", "hypothesis": "encrypt it"}),
         "implementation": "RC4-encrypt the shellcode",
         "verification_result": json.dumps({"candidate": {"detected": False, "alerts": []}}),
         "decision": "accepted",
         "decision_reason": "no alerts",
     }
     out = format_experiments_table([experiment])
-    for text in ("iter", "detection", "bottleneck", "hypothesis", "verification", "Bad", "ACCEPTED"):
+    for text in ("iter", "detection", "detection trigger", "hypothesis", "verification", "Bad", "ACCEPTED"):
         assert text in out
     assert "encrypt it" in out
     assert "RC4-encrypt the shellcode" in out
@@ -232,7 +232,7 @@ class FakeAgent:
         self.n += 1
         if self.n > 2:
             return {"no_optimization": True, "reason": "done"}
-        return {"bottleneck": "b", "hypothesis": f"h{self.n}", "proposed_change": "c", "falsification": "f"}
+        return {"detection_trigger": "b", "hypothesis": f"h{self.n}", "proposed_change": "c", "falsification": "f"}
 
     def run(self, workdir, agent, instruction, context_file=None):
         (Path(workdir) / "x.txt").write_text(f"change {self.n}")

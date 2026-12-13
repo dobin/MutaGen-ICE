@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import subprocess
 import sys
 from pathlib import Path
@@ -13,7 +14,7 @@ from mutagen_ice.evaluation import evaluate
 from mutagen_ice.gitmgr import GitManager
 from mutagen_ice.opencode import AgentError, OpenCodeDriver, _error_messages, extract_text, install_agents
 from mutagen_ice.oracle import CommandOracle, Oracle, OracleError, OracleResult, _normalize_metrics
-from mutagen_ice.orchestrator import Orchestrator
+from mutagen_ice.orchestrator import Orchestrator, describe_result
 
 
 def A(title, severity="High", category="process", source="test"):
@@ -134,6 +135,27 @@ def test_install_agents_into_work_dir(tmp_path):
     assert target.parent.name == ".opencode"
 
 
+def test_describe_result_includes_detection_details():
+    r = OracleResult(
+        "c",
+        {
+            "status": "ok",
+            "detected": True,
+            "alerts": [A("RegAsr")],
+            "detectionStage": "execution",
+            "runtime": 10,
+            "message": "No pid aquired",
+        },
+    )
+    text = describe_result(r)
+    assert "status=ok" in text
+    assert "detected=True" in text
+    assert "alerts=1" in text
+    assert "RegAsr" in text
+    assert "detectionStage=execution" in text
+    assert "No pid aquired" in text
+
+
 class FakeOracle(Oracle):
     def __init__(self, alert_sets):
         self.alert_sets = list(alert_sets)
@@ -161,7 +183,8 @@ def git(cwd, *a):
     subprocess.run(["git", *a], cwd=cwd, check=True, capture_output=True)
 
 
-def test_loop_accepts_then_rejects(tmp_path):
+def test_loop_accepts_then_rejects(tmp_path, caplog):
+    caplog.set_level(logging.INFO, logger="mutagen_ice")
     repo = tmp_path / "repo"
     repo.mkdir()
     git(repo, "init", "-q")
@@ -187,4 +210,9 @@ def test_loop_accepts_then_rejects(tmp_path):
     assert db.conn.execute("SELECT best_commit FROM projects").fetchone()[0] == best
     assert (repo / "x.txt").read_text() == "orig"  # original working tree untouched
     assert json.loads(db.get_experiment(1)["verification_result"])["comparison"]["accepted"]
+    assert "baseline detection:" in caplog.text
+    assert "analyst hypothesis:" in caplog.text
+    assert "implementer: changed" in caplog.text
+    assert "REJECTED: same alerts as baseline" in caplog.text
+    assert "no optimization proposed: done" in caplog.text
     db.close()

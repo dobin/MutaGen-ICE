@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import logging
 import subprocess
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -22,6 +23,7 @@ REQUIRED_HYPOTHESIS_KEYS = ("bottleneck", "hypothesis", "proposed_change", "fals
 class StepResult:
     ok: bool
     output: str
+    duration_s: float = 0.0
 
 
 def run_step(cmd: list[str] | None, cwd: Path, timeout_s: int) -> StepResult:
@@ -30,13 +32,47 @@ def run_step(cmd: list[str] | None, cwd: Path, timeout_s: int) -> StepResult:
     from .setup import resolve_tool
 
     cmd = resolve_tool(cmd)
+    start = time.monotonic()
     try:
         r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, encoding="utf-8", timeout=timeout_s)
     except subprocess.TimeoutExpired:
-        return StepResult(False, f"timed out after {timeout_s}s")
+        return StepResult(False, f"timed out after {timeout_s}s", time.monotonic() - start)
     except FileNotFoundError as e:
-        return StepResult(False, str(e))
-    return StepResult(r.returncode == 0, (r.stdout + r.stderr)[-4000:])
+        return StepResult(False, str(e), time.monotonic() - start)
+    return StepResult(r.returncode == 0, (r.stdout + r.stderr)[-4000:], time.monotonic() - start)
+
+
+def describe_result(result: OracleResult) -> str:
+    """One-block, human-readable summary of a DetonatorAgent oracle result."""
+    m = result.metrics
+    bits = [
+        f"status={m.get('status', '?')}",
+        f"detected={m.get('detected', '?')}",
+        f"alerts={len(result.alerts)}",
+    ]
+    for key in ("detectionStage", "runtime"):
+        if m.get(key) is not None:
+            bits.append(f"{key}={m[key]}")
+    if not result.correctness_passed:
+        bits.append("correctness=FAILED")
+    lines = [", ".join(bits)]
+    if result.alerts:
+        titles = [str(a.get("title") or a.get("category") or a.get("source") or "?") for a in result.alerts]
+        shown = "; ".join(titles[:10]) + (f"; ... (+{len(titles) - 10} more)" if len(titles) > 10 else "")
+        lines.append(f"  alerts: {shown}")
+    evidence = m.get("detectionEvidence")
+    if evidence:
+        lines.append(f"  evidence: {_short(evidence)}")
+    message = m.get("message") or m.get("error")
+    if message:
+        lines.append(f"  message: {_short(message)}")
+    return "\n".join(lines)
+
+
+def _short(value, limit: int = 300) -> str:
+    text = value if isinstance(value, str) else json.dumps(value, default=str)
+    text = " ".join(text.split())
+    return text if len(text) <= limit else text[: limit - 3] + "..."
 
 
 class Orchestrator:
@@ -53,11 +89,15 @@ class Orchestrator:
         best = self.db.ensure_project(cfg.project_id, str(cfg.repo_path), start)
         baseline: OracleResult | None = None
         limit = max_iterations or cfg.max_iterations
+        log.info(
+            "project %s: base %s (%s), up to %d iteration(s)",
+            cfg.project_id, cfg.base_ref, start[:10], limit,
+        )
 
         for _ in range(limit):
             iteration = self.db.next_iteration(cfg.project_id)
             exp_id = self.db.create_experiment(cfg.project_id, iteration, best)
-            log.info("iteration %d: base %s", iteration, best[:10])
+            log.info("iteration %d (experiment %d): base %s", iteration, exp_id, best[:10])
             try:
                 outcome, baseline = self._iterate(exp_id, iteration, best, baseline)
             except (OracleError, AgentError, RuntimeError) as e:
@@ -70,14 +110,31 @@ class Orchestrator:
             if outcome != best:
                 best = outcome
                 self.db.set_best_commit(cfg.project_id, best)
+                log.info("new best commit: %s", best[:10])
         return best
 
     def _build_and_test(self, workdir: Path) -> tuple[StepResult, StepResult]:
         cfg = self.cfg
         build = run_step(cfg.build_command, workdir, cfg.step_timeout_s)
         if build.ok and cfg.exe_path and not (workdir / cfg.exe_path).is_file():
-            build = StepResult(False, f"build succeeded but exe not produced: {cfg.exe_path}")
-        tests = run_step(cfg.test_command, workdir, cfg.step_timeout_s) if build.ok else StepResult(False, "")
+            build = StepResult(
+                False, f"build succeeded but exe not produced: {cfg.exe_path}", build.duration_s
+            )
+        if not cfg.build_command:
+            log.info("build: skipped (no build_command)")
+        elif build.ok:
+            log.info("build: OK (%.1fs)", build.duration_s)
+        else:
+            log.error("build: FAILED (%.1fs)\n%s", build.duration_s, build.output)
+            return build, StepResult(False, "(skipped: build failed)")
+
+        tests = run_step(cfg.test_command, workdir, cfg.step_timeout_s)
+        if not cfg.test_command:
+            log.info("tests: skipped (no test_command)")
+        elif tests.ok:
+            log.info("tests: OK (%.1fs)", tests.duration_s)
+        else:
+            log.error("tests: FAILED (%.1fs)\n%s", tests.duration_s, tests.output)
         return build, tests
 
     def _iterate(
@@ -97,12 +154,14 @@ class Orchestrator:
                         f"baseline build/test failed for {best[:10]}:\n"
                         f"{build.output or tests.output}"
                     )
+                log.info("oracle: exploring baseline %s ...", best[:10])
                 baseline = self.oracle.run(best, base_wt, "exploration")
                 db.record_oracle_run(
                     exp_id, best, "exploration", baseline.metrics,
                     environment=baseline.environment, artifact_location=baseline.raw_path,
                 )
             db.update_experiment(exp_id, state="BASELINE_MEASURED", exploration_result=baseline.metrics)
+            log.info("baseline detection:\n%s", describe_result(baseline))
 
             # 2. Analysis
             context = {
@@ -112,6 +171,7 @@ class Orchestrator:
             }
             ctx_file = exp_dir / "analysis_context.json"
             ctx_file.write_text(json.dumps(context, indent=2), encoding="utf-8")
+            log.info("analyst: analysing baseline (%d previous experiment(s)) ...", len(context["previous_experiments"]))
             hypothesis = self.agent.run_json(
                 base_wt, cfg.analyst_agent,
                 "Analyse the attached profile and previous experiments. Reply with ONE JSON object "
@@ -124,14 +184,23 @@ class Orchestrator:
         (exp_dir / "hypothesis.json").write_text(json.dumps(hypothesis, indent=2), encoding="utf-8")
         db.update_experiment(exp_id, state="HYPOTHESIS_CREATED", hypothesis=hypothesis)
         if hypothesis.get("no_optimization"):
+            reason = str(hypothesis.get("reason", "analyst found nothing justified"))
+            log.info("analyst: no optimization proposed: %s", _short(reason, 1000))
             db.update_experiment(
                 exp_id, state="DONE", decision="no_optimization",
-                decision_reason=str(hypothesis.get("reason", "analyst found nothing justified")),
+                decision_reason=reason,
             )
             return None, baseline
         missing = [k for k in REQUIRED_HYPOTHESIS_KEYS if not hypothesis.get(k)]
         if missing:
             raise RuntimeError(f"hypothesis missing required fields: {missing}")
+        log.info("analyst hypothesis:")
+        for key in REQUIRED_HYPOTHESIS_KEYS:
+            log.info("  %s: %s", key.replace("_", " "), _short(hypothesis[key], 800))
+        for key, value in hypothesis.items():
+            if key in REQUIRED_HYPOTHESIS_KEYS or key == "no_optimization":
+                continue
+            log.info("  %s: %s", key.replace("_", " "), _short(value, 800))
 
         # 3. Implementation in an isolated worktree
         cand_wt = self.git.create_worktree(f"cand-{exp_id:04d}", best)
@@ -140,6 +209,7 @@ class Orchestrator:
             impl_ctx.write_text(
                 json.dumps({"hypothesis": hypothesis, "profile": baseline.metrics}, indent=2), encoding="utf-8"
             )
+            log.info("implementer: applying hypothesis ...")
             summary = self.agent.run(
                 cand_wt, cfg.implementer_agent,
                 "Implement exactly the attached hypothesis and nothing else. Keep the change minimal, "
@@ -147,6 +217,7 @@ class Orchestrator:
                 impl_ctx,
             )
             db.update_experiment(exp_id, state="IMPLEMENTED", implementation=summary)
+            log.info("implementer: %s", _short(summary, 1500))
             if not self.git.has_changes(cand_wt):
                 raise RuntimeError("implementer made no changes")
 
@@ -163,12 +234,14 @@ class Orchestrator:
             # 5. Verification on the oracle (only if build+tests passed)
             candidate: OracleResult | None = None
             if build.ok and tests.ok:
+                log.info("oracle: verifying candidate %s ...", candidate_commit[:10])
                 candidate = self.oracle.run(candidate_commit, cand_wt, "verification")
                 db.record_oracle_run(
                     exp_id, candidate_commit, "verification", candidate.metrics,
                     environment=candidate.environment, artifact_location=candidate.raw_path,
                 )
                 db.update_experiment(exp_id, state="CANDIDATE_MEASURED")
+                log.info("candidate detection:\n%s", describe_result(candidate))
         finally:
             self.git.remove_worktree(cand_wt)
 
@@ -187,10 +260,6 @@ class Orchestrator:
             decision_reason=ev.reason,
         )
         log.info("experiment %d %s: %s", exp_id, "ACCEPTED" if ev.accepted else "REJECTED", ev.reason)
-        if not build.ok:
-            log.error("experiment %d build failed:\n%s", exp_id, build.output)
-        elif not tests.ok:
-            log.error("experiment %d tests failed:\n%s", exp_id, tests.output)
         if ev.accepted:
             return candidate_commit, candidate  # verification run becomes the next baseline
         return best, baseline

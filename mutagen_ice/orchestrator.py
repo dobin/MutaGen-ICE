@@ -78,6 +78,7 @@ def _short(value, limit: int = 300) -> str:
 class Orchestrator:
     """State machine: READY -> BASELINE_MEASURED -> HYPOTHESIS_CREATED -> IMPLEMENTED
     -> BUILD_AND_TEST -> CANDIDATE_MEASURED -> ACCEPTED | REJECTED | FAILED -> READY.
+    An undetected baseline or candidate ends the run with decision `goal_achieved`.
     Python drives every transition; the AI only analyses and implements."""
 
     def __init__(self, cfg: Config, db: Database, git: GitManager, oracle: Oracle, agent: OpenCodeDriver):
@@ -105,12 +106,15 @@ class Orchestrator:
                 self.db.update_experiment(exp_id, state="FAILED", decision="failed", decision_reason=str(e))
                 baseline = None  # re-measure; don't trust cached state after a failure
                 continue
-            if outcome is None:  # analyst concluded nothing worth trying
+            if outcome is None:  # goal achieved or nothing left to try
                 break
             if outcome != best:
                 best = outcome
                 self.db.set_best_commit(cfg.project_id, best)
                 log.info("new best commit: %s", best[:10])
+            if baseline is not None and baseline.undetected:
+                log.info("goal achieved: best commit %s is undetected; stopping", best[:10])
+                break
         return best
 
     def _build_and_test(self, workdir: Path) -> tuple[StepResult, StepResult]:
@@ -162,6 +166,13 @@ class Orchestrator:
                 )
             db.update_experiment(exp_id, state="BASELINE_MEASURED", exploration_result=baseline.metrics)
             log.info("baseline detection:\n%s", describe_result(baseline))
+            if baseline.undetected:
+                reason = "baseline is undetected: no alerts, goal already achieved"
+                log.info("oracle: baseline undetected - goal already achieved; skipping analysis")
+                db.update_experiment(
+                    exp_id, state="DONE", decision="goal_achieved", decision_reason=reason
+                )
+                return None, baseline
 
             # 2. Analysis
             context = {

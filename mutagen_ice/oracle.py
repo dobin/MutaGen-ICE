@@ -32,6 +32,21 @@ class OracleResult:
         return any(k in self.metrics for k in ("detected", "alerts", "alert_count"))
 
     @property
+    def undetected(self) -> bool:
+        """A conclusive no-detection measurement: the goal is already met.
+
+        Requires an explicit ``detected: false`` (plus a passing correctness
+        check and no alerts), so missing or failed measurements never count as
+        success.
+        """
+        return (
+            self.correctness_passed
+            and self.has_alert_metrics
+            and self.metrics.get("detected") is False
+            and not self.alerts
+        )
+
+    @property
     def alerts(self) -> list[dict]:
         alerts = self.metrics.get("alerts")
         return [a for a in alerts if isinstance(a, dict)] if isinstance(alerts, list) else []

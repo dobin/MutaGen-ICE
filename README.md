@@ -22,7 +22,9 @@ best commit -> oracle (exploration) -> analyst hypothesis -> implementer in git 
    substituted and must print one JSON object in DetonatorAgent's format (`detonate.py --json`: `status`,
    `detected`, `alerts`, ...). A candidate is accepted when it produces no alerts, or when its alerts differ
    from the baseline's alerts (compared by source/title/severity/category/detection source). `status: "error"`
-   counts as a failed run.
+   counts as a failed run. If the baseline is already undetected (`detected: false`, no alerts), the goal is
+   met: the run stops immediately without invoking the analyst, and the same happens right after a candidate
+   reaches an undetected state.
 3. `python -m mutagen_ice.cli init config.json` copies the source, runs `git init` + initial commit, then builds
    a pristine worktree and checks the exe (and `test_command`) is produced. `msbuild` is found via vswhere.
 4. After a successful `init` the config is copied to `projects/<project_id>/config.json` (paths made absolute), so

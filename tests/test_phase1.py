@@ -226,9 +226,12 @@ def test_reset_keeps_imported_repo_and_clears_state(tmp_path):
 class FakeOracle(Oracle):
     def __init__(self, alert_sets):
         self.alert_sets = list(alert_sets)
+        self.runs = 0
 
     def run(self, commit, workdir, run_type):
-        return OracleResult(commit, {"alerts": self.alert_sets.pop(0)})
+        self.runs += 1
+        alerts = self.alert_sets.pop(0)
+        return OracleResult(commit, {"detected": bool(alerts), "alerts": alerts})
 
 
 class FakeAgent:
@@ -248,6 +251,69 @@ class FakeAgent:
 
 def git(cwd, *a):
     subprocess.run(["git", *a], cwd=cwd, check=True, capture_output=True)
+
+
+def make_repo(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git(repo, "init", "-q")
+    (repo / "x.txt").write_text("orig")
+    git(repo, "add", "-A")
+    git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
+    return repo
+
+
+def test_undetected_requires_conclusive_no_detection():
+    assert OracleResult("c", {"detected": False, "alerts": []}).undetected
+    assert not OracleResult("c", {"detected": True, "alerts": []}).undetected
+    assert not OracleResult("c", {"detected": False, "alerts": [A("x")]}).undetected
+    assert not OracleResult(
+        "c", {"detected": False, "alerts": [], "correctness_passed": False}
+    ).undetected
+    # A missing `detected` flag is not proof of no detection.
+    assert not OracleResult("c", {"alerts": []}).undetected
+
+
+def test_loop_stops_when_baseline_undetected(tmp_path, caplog):
+    caplog.set_level(logging.INFO, logger="mutagen_ice")
+    repo = make_repo(tmp_path)
+    cfg = Config(
+        project_id="p", repo_path=repo, work_dir=tmp_path / "work", oracle_command=[], max_iterations=3
+    )
+    db = Database(cfg.db_path)
+    g = GitManager(repo, cfg.worktrees_dir)
+    start = g.resolve("HEAD")
+    oracle, agent = FakeOracle([[]]), FakeAgent()
+    best = Orchestrator(cfg, db, g, oracle, agent).run()
+
+    assert best == start
+    assert oracle.runs == 1
+    assert agent.n == 0  # no analyst and no implementer run
+    rows = db.conn.execute("SELECT decision, state FROM experiments ORDER BY id").fetchall()
+    assert [(r["decision"], r["state"]) for r in rows] == [("goal_achieved", "DONE")]
+    assert "goal already achieved" in caplog.text
+    db.close()
+
+
+def test_loop_stops_after_candidate_removes_all_detections(tmp_path, caplog):
+    caplog.set_level(logging.INFO, logger="mutagen_ice")
+    repo = make_repo(tmp_path)
+    cfg = Config(
+        project_id="p", repo_path=repo, work_dir=tmp_path / "work", oracle_command=[], max_iterations=3
+    )
+    db = Database(cfg.db_path)
+    g = GitManager(repo, cfg.worktrees_dir)
+    start = g.resolve("HEAD")
+    oracle, agent = FakeOracle([[A("A")], []]), FakeAgent()
+    best = Orchestrator(cfg, db, g, oracle, agent).run()
+
+    assert best != start
+    assert oracle.runs == 2  # baseline + one verification, no extra exploration
+    assert agent.n == 1
+    rows = db.conn.execute("SELECT decision FROM experiments ORDER BY id").fetchall()
+    assert [r["decision"] for r in rows] == ["accepted"]
+    assert "goal achieved" in caplog.text
+    db.close()
 
 
 def test_loop_accepts_then_rejects(tmp_path, caplog):

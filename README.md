@@ -26,6 +26,9 @@ best commit -> oracle (exploration) -> analyst hypothesis -> implementer in git 
 4. After a successful `init` the config is copied to `projects/<project_id>/config.json` (paths made absolute), so
    you can use the project name instead of the file: `python -m mutagen_ice.cli run SimpleTestApp` ·
    `... history SimpleTestApp`. Any command also still accepts a config file path.
+   `... history <project> --table` prints an overview table of all experiments (baseline detection,
+   bottleneck, hypothesis, implementation, candidate verification); `... run <project> --table` prints
+   the same table after the loop finishes.
    `... delete SimpleTestApp [-y]` removes the registered config and the work_dir (working copy, db); the
    original `source_path` is never touched. `... reset SimpleTestApp [-y]` deletes the experiment db,
    artifacts, worktrees and candidate refs but keeps the imported working copy and registration, so the

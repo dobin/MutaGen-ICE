@@ -100,6 +100,16 @@ class Database:
     def get_experiment(self, exp_id: int) -> sqlite3.Row:
         return self.conn.execute("SELECT * FROM experiments WHERE id=?", (exp_id,)).fetchone()
 
+    def experiments(self, project_id: str) -> list[dict]:
+        """All experiments of a project, oldest first, for reporting."""
+        rows = self.conn.execute(
+            "SELECT iteration, base_commit, candidate_commit, state, exploration_result, "
+            "hypothesis, implementation, verification_result, decision, decision_reason "
+            "FROM experiments WHERE project_id=? ORDER BY id",
+            (project_id,),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
     def history(self, project_id: str, limit: int = 20) -> list[dict]:
         """Compact summaries of past experiments, oldest first, for the analyst."""
         rows = self.conn.execute(

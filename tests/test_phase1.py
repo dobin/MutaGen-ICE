@@ -15,6 +15,7 @@ from mutagen_ice.gitmgr import GitManager
 from mutagen_ice.opencode import AgentError, OpenCodeDriver, _error_messages, extract_text, install_agents
 from mutagen_ice.oracle import CommandOracle, Oracle, OracleError, OracleResult, _normalize_metrics
 from mutagen_ice.orchestrator import Orchestrator, describe_result
+from mutagen_ice.report import detection_summary, format_experiments_table
 from mutagen_ice.setup import reset_project
 
 
@@ -155,6 +156,36 @@ def test_describe_result_includes_detection_details():
     assert "RegAsr" in text
     assert "detectionStage=execution" in text
     assert "No pid aquired" in text
+
+
+def test_detection_summary():
+    assert detection_summary(None) == "-"
+    assert detection_summary({"error": "server unreachable"}) == "error: server unreachable"
+    assert (
+        detection_summary({"detected": True, "alerts": [A("Trojan:Win32/Meterpreter.O")]})
+        == "detected=True, 1 alert(s): Trojan:Win32/Meterpreter.O"
+    )
+    assert detection_summary({"detected": False, "alerts": []}) == "detected=False, 0 alert(s)"
+
+
+def test_format_experiments_table_shows_pipeline(monkeypatch):
+    monkeypatch.setenv("COLUMNS", "200")  # keep preferred widths, independent of the terminal
+    experiment = {
+        "iteration": 1,
+        "exploration_result": json.dumps({"detected": True, "alerts": [A("Bad")]}),
+        "hypothesis": json.dumps({"bottleneck": "payload blob", "hypothesis": "encrypt it"}),
+        "implementation": "RC4-encrypt the shellcode",
+        "verification_result": json.dumps({"candidate": {"detected": False, "alerts": []}}),
+        "decision": "accepted",
+        "decision_reason": "no alerts",
+    }
+    out = format_experiments_table([experiment])
+    for text in ("iter", "detection", "bottleneck", "hypothesis", "verification", "Bad", "ACCEPTED"):
+        assert text in out
+    assert "encrypt it" in out
+    assert "RC4-encrypt the shellcode" in out
+    assert "detected=False" in out
+    assert format_experiments_table([]) == "no experiments yet"
 
 
 def test_reset_keeps_imported_repo_and_clears_state(tmp_path):

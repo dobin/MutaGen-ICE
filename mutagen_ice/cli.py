@@ -11,7 +11,14 @@ from .gitmgr import GitManager
 from .opencode import OpenCodeDriver
 from .oracle import CommandOracle
 from .orchestrator import Orchestrator, run_step
+from .report import format_experiments_table
 from .setup import delete_project, init_and_test, reset_project
+
+
+def _print_table(text: str) -> None:
+    """Print agent-authored text even if the console cannot encode every character."""
+    encoding = sys.stdout.encoding or "utf-8"
+    print(text.encode(encoding, errors="replace").decode(encoding))
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -20,8 +27,10 @@ def main(argv: list[str] | None = None) -> int:
     r = sub.add_parser("run", help="run the optimization loop")
     r.add_argument("config")
     r.add_argument("--iterations", type=int, help="override max_iterations")
+    r.add_argument("--table", action="store_true", help="print a table overview of all experiments afterwards")
     h = sub.add_parser("history", help="print experiment history")
     h.add_argument("config")
+    h.add_argument("--table", action="store_true", help="print an overview table instead of JSON lines")
     i = sub.add_parser("init", help="set up working copy + git, then test build and exe")
     i.add_argument("config")
     d = sub.add_parser("delete", help="delete a project: registered config + work_dir (working copy, db)")
@@ -72,11 +81,14 @@ def main(argv: list[str] | None = None) -> int:
     db = Database(cfg.db_path)
 
     if args.cmd == "history":
-        for row in db.conn.execute(
-            "SELECT id, iteration, base_commit, candidate_commit, decision, decision_reason "
-            "FROM experiments WHERE project_id=? ORDER BY id", (cfg.project_id,)
-        ):
-            print(json.dumps(dict(row)))
+        if args.table:
+            _print_table(format_experiments_table(db.experiments(cfg.project_id)))
+        else:
+            for row in db.conn.execute(
+                "SELECT id, iteration, base_commit, candidate_commit, decision, decision_reason "
+                "FROM experiments WHERE project_id=? ORDER BY id", (cfg.project_id,)
+            ):
+                print(json.dumps(dict(row)))
         return 0
 
     git = GitManager(cfg.repo_path, cfg.worktrees_dir)
@@ -86,6 +98,9 @@ def main(argv: list[str] | None = None) -> int:
     )
     best = Orchestrator(cfg, db, git, oracle, agent).run(args.iterations)
     print(f"best known commit: {best}")
+    if args.table:
+        print()
+        _print_table(format_experiments_table(db.experiments(cfg.project_id)))
     return 0
 
 

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 from dataclasses import dataclass
@@ -8,10 +9,18 @@ from pathlib import Path
 from .config import PROJECTS_DIR, Config
 from .gitmgr import GitManager
 
+IS_WINDOWS = os.name == "nt"
 
-def resolve_tool(cmd: list[str]) -> list[str]:
-    """Locate msbuild via vswhere when it is not on PATH (no Developer Prompt needed)."""
-    if not cmd or shutil.which(cmd[0]) or cmd[0].lower() not in ("msbuild", "msbuild.exe"):
+
+def resolve_tool(cmd: list[str], msvc: bool = False) -> list[str]:
+    """Locate msbuild via vswhere for MSVC projects (no Developer Prompt needed).
+
+    Non-Windows builds (make, mingw, zig, ...) are project-specific and already
+    on PATH, so nothing is resolved there.
+    """
+    if not (msvc and IS_WINDOWS) or not cmd:
+        return cmd
+    if shutil.which(cmd[0]) or cmd[0].lower() not in ("msbuild", "msbuild.exe"):
         return cmd
     vswhere = Path(r"C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe")
     if vswhere.exists():
@@ -28,7 +37,6 @@ def resolve_tool(cmd: list[str]) -> list[str]:
 
 def _rmtree(path: Path) -> None:
     """rmtree that copes with read-only files (git objects on Windows)."""
-    import os
     import stat
 
     def _rw(func, p, _exc):
@@ -152,13 +160,13 @@ def init_and_test(cfg: Config, git: GitManager, run_step) -> list[Check]:
 
     wt = git.create_worktree("init-check", git.resolve(cfg.base_ref))
     try:
-        build = run_step(cfg.build_command, wt, cfg.step_timeout_s)
+        build = run_step(cfg.build_command, wt, cfg.step_timeout_s, msvc=cfg.msvc)
         checks.append(Check("build", build.ok, "" if build.ok else build.output))
         if build.ok and cfg.exe_path:
             exe = wt / cfg.exe_path
             checks.append(Check("exe", exe.is_file(), str(exe) if exe.is_file() else f"not produced: {cfg.exe_path}"))
         if build.ok and cfg.test_command:
-            t = run_step(cfg.test_command, wt, cfg.step_timeout_s)
+            t = run_step(cfg.test_command, wt, cfg.step_timeout_s, msvc=cfg.msvc)
             checks.append(Check("tests", t.ok, "" if t.ok else t.output))
     finally:
         git.remove_worktree(wt)

@@ -16,7 +16,8 @@ from mutagen_ice.opencode import AgentError, OpenCodeDriver, _error_messages, ex
 from mutagen_ice.oracle import CommandOracle, Oracle, OracleError, OracleResult, _normalize_metrics
 from mutagen_ice.orchestrator import Orchestrator, describe_result
 from mutagen_ice.report import detection_summary, format_experiments_table
-from mutagen_ice.setup import reset_project
+from mutagen_ice import setup as setup_mod
+from mutagen_ice.setup import reset_project, resolve_tool
 
 
 def A(title, severity="High", category="process", source="test"):
@@ -96,6 +97,29 @@ def test_command_oracle_preflights_missing_exe(tmp_path):
     )
     with pytest.raises(OracleError, match="exe not found"):
         oracle.run("deadbeef", tmp_path, "exploration")
+
+
+def test_resolve_tool_skips_vswhere_without_msvc(monkeypatch):
+    monkeypatch.setattr(setup_mod, "IS_WINDOWS", True)
+    monkeypatch.setattr(setup_mod.subprocess, "run", _must_not_run)
+    assert resolve_tool(["msbuild", "app.sln"]) == ["msbuild", "app.sln"]
+
+
+def test_resolve_tool_skips_vswhere_on_linux(monkeypatch):
+    monkeypatch.setattr(setup_mod, "IS_WINDOWS", False)
+    monkeypatch.setattr(setup_mod.subprocess, "run", _must_not_run)
+    assert resolve_tool(["msbuild", "app.sln"], msvc=True) == ["msbuild", "app.sln"]
+
+
+def test_resolve_tool_leaves_non_msvc_builds_alone(monkeypatch):
+    monkeypatch.setattr(setup_mod, "IS_WINDOWS", True)
+    monkeypatch.setattr(setup_mod.subprocess, "run", _must_not_run)
+    for cmd in (["make", "-j8"], ["zig", "build"], ["x86_64-w64-mingw32-gcc", "app.c"]):
+        assert resolve_tool(cmd, msvc=True) == cmd
+
+
+def _must_not_run(*args, **kwargs):
+    raise AssertionError("resolve_tool must not invoke vswhere here")
 
 
 def test_extract_text():

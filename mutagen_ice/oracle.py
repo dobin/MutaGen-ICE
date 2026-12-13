@@ -5,6 +5,8 @@ import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .util import format_command
+
 
 class OracleError(RuntimeError):
     pass
@@ -116,7 +118,7 @@ class CommandOracle(Oracle):
         except subprocess.TimeoutExpired as e:
             raise OracleError(
                 f"oracle timed out after {self.timeout_s}s\n"
-                f"command: {subprocess.list2cmdline(cmd)}\ncwd: {workdir}"
+                f"command: {format_command(cmd)}\ncwd: {workdir}"
             ) from e
         except FileNotFoundError as e:
             raise OracleError(
@@ -152,7 +154,7 @@ class CommandOracle(Oracle):
     def _failure_context(r: subprocess.CompletedProcess, cmd: list[str], workdir: Path, raw: Path) -> str:
         """Everything needed to debug a failed oracle run, including the JSON error field."""
         lines = [
-            f"command: {subprocess.list2cmdline(cmd)}",
+            f"command: {format_command(cmd)}",
             f"cwd: {workdir}",
             f"exit code: {r.returncode}",
             f"artifact: {raw}",

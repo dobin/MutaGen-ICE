@@ -26,12 +26,12 @@ class StepResult:
     duration_s: float = 0.0
 
 
-def run_step(cmd: list[str] | None, cwd: Path, timeout_s: int) -> StepResult:
+def run_step(cmd: list[str] | None, cwd: Path, timeout_s: int, msvc: bool = False) -> StepResult:
     if not cmd:
         return StepResult(True, "(skipped)")
     from .setup import resolve_tool
 
-    cmd = resolve_tool(cmd)
+    cmd = resolve_tool(cmd, msvc)
     start = time.monotonic()
     try:
         r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, encoding="utf-8", timeout=timeout_s)
@@ -119,7 +119,7 @@ class Orchestrator:
 
     def _build_and_test(self, workdir: Path) -> tuple[StepResult, StepResult]:
         cfg = self.cfg
-        build = run_step(cfg.build_command, workdir, cfg.step_timeout_s)
+        build = run_step(cfg.build_command, workdir, cfg.step_timeout_s, msvc=cfg.msvc)
         if build.ok and cfg.exe_path and not (workdir / cfg.exe_path).is_file():
             build = StepResult(
                 False, f"build succeeded but exe not produced: {cfg.exe_path}", build.duration_s
@@ -132,7 +132,7 @@ class Orchestrator:
             log.error("build: FAILED (%.1fs)\n%s", build.duration_s, build.output)
             return build, StepResult(False, "(skipped: build failed)")
 
-        tests = run_step(cfg.test_command, workdir, cfg.step_timeout_s)
+        tests = run_step(cfg.test_command, workdir, cfg.step_timeout_s, msvc=cfg.msvc)
         if not cfg.test_command:
             log.info("tests: skipped (no test_command)")
         elif tests.ok:

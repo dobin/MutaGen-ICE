@@ -16,6 +16,7 @@ class Config:
     base_ref: str = "HEAD"
     source_path: Path | None = None  # original project; `init` copies it to repo_path
     exe_path: str | None = None  # built executable, relative to the repo root
+    msvc: bool = False  # MSVC project (Windows): locate msbuild via vswhere when not on PATH
     copy_exclude: list[str] = field(
         default_factory=lambda: [".git", ".vs", "x64", "Debug", "Release", "*.user"]
     )

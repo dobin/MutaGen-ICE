@@ -17,6 +17,9 @@ best commit -> oracle (exploration) -> analyst hypothesis -> implementer in git 
    agents after `.mutagen` is deleted and recreated.
 2. Copy `config.example.json` to `config.json`, edit it. `source_path` is your original project; `init`
    copies it to `<work_dir>/repo` (the working copy), and `exe_path` is the built exe relative to the repo root.
+   Builds are project-specific: use whatever `build_command` your project needs (`make`, mingw, zig, ...). For
+   an MSVC project on Windows set `"msvc": true`; `msbuild` is then found via vswhere when it is not on PATH.
+   This lookup is skipped on Linux (and when `msvc` is false), where tools are expected on PATH.
    `oracle_command` is your existing harness; it is run
    in the worktree with `{workdir}`, `{commit}`, `{run_type}` (`exploration`|`verification`), `{exe}`
    substituted and must print one JSON object in DetonatorAgent's format (`detonate.py --json`: `status`,
@@ -26,7 +29,7 @@ best commit -> oracle (exploration) -> analyst hypothesis -> implementer in git 
    met: the run stops immediately without invoking the analyst, and the same happens right after a candidate
    reaches an undetected state.
 3. `python -m mutagen_ice.cli init config.json` copies the source, runs `git init` + initial commit, then builds
-   a pristine worktree and checks the exe (and `test_command`) is produced. `msbuild` is found via vswhere.
+   a pristine worktree and checks the exe (and `test_command`) is produced.
 4. After a successful `init` the config is copied to `projects/<project_id>/config.json` (paths made absolute), so
    you can use the project name instead of the file: `python -m mutagen_ice.cli run SimpleTestApp` ·
    `... history SimpleTestApp`. Any command also still accepts a config file path.

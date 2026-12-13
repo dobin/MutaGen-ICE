@@ -7,6 +7,7 @@ import time
 from pathlib import Path
 
 from .oracle import _last_json_object, _tail
+from .util import format_command
 
 REPO_ROOT = Path(__file__).resolve().parent.parent  # contains agents/
 AGENTS_DIR = REPO_ROOT / "agents"
@@ -79,12 +80,12 @@ class OpenCodeDriver:
         except subprocess.TimeoutExpired as e:
             raise AgentError(
                 f"agent '{agent}' timed out after {self.timeout_s}s\n"
-                f"command: {subprocess.list2cmdline(cmd)}\ncwd: {workdir}"
+                f"command: {format_command(cmd)}\ncwd: {workdir}"
             ) from e
         except FileNotFoundError as e:
             raise AgentError(
                 f"opencode executable not found: {self.executable}\n"
-                f"command: {subprocess.list2cmdline(cmd)}\ncwd: {workdir}"
+                f"command: {format_command(cmd)}\ncwd: {workdir}"
             ) from e
         if log_path is not None:
             log_path.write_text(f"{r.stdout}\n--- stderr ---\n{r.stderr}", encoding="utf-8")
@@ -115,7 +116,7 @@ class OpenCodeDriver:
         r: subprocess.CompletedProcess, cmd: list[str], workdir: Path, log_path: Path | None
     ) -> str:
         lines = [
-            f"command: {subprocess.list2cmdline(cmd)}",
+            f"command: {format_command(cmd)}",
             f"cwd: {workdir}",
             f"exit code: {r.returncode}",
         ]

@@ -1,0 +1,90 @@
+from __future__ import annotations
+
+import json
+import subprocess
+from pathlib import Path
+
+from mutagen_ice.config import AcceptanceRules, Config
+from mutagen_ice.db import Database
+from mutagen_ice.evaluation import evaluate
+from mutagen_ice.gitmgr import GitManager
+from mutagen_ice.opencode import extract_text
+from mutagen_ice.oracle import Oracle, OracleResult
+from mutagen_ice.orchestrator import Orchestrator
+
+
+def R(rt, mem=None, ok=True):
+    m = {"runtime_ms": rt, "correctness_passed": ok}
+    if mem is not None:
+        m["memory_peak_mb"] = mem
+    return OracleResult("c", m)
+
+
+def test_evaluate_rules():
+    rules = AcceptanceRules()
+    assert evaluate(R(1000, 100), R(900, 105), True, True, rules).accepted
+    assert not evaluate(R(1000), R(995), True, True, rules).accepted
+    assert not evaluate(R(1000, 100), R(800, 150), True, True, rules).accepted
+    assert not evaluate(R(1000), R(500), False, True, rules).accepted
+    assert not evaluate(R(1000), R(500), True, False, rules).accepted
+    assert not evaluate(R(1000), R(500, ok=False), True, True, rules).accepted
+
+
+def test_extract_text():
+    out = '{"type":"text","part":{"text":"hello"}}\nnoise\n{"type":"step"}'
+    assert extract_text(out) == "hello"
+    assert extract_text("plain") == "plain"
+
+
+class FakeOracle(Oracle):
+    def __init__(self, runtimes):
+        self.runtimes = list(runtimes)
+
+    def run(self, commit, workdir, run_type):
+        return OracleResult(commit, {"runtime_ms": self.runtimes.pop(0)})
+
+
+class FakeAgent:
+    def __init__(self, repo_file="x.txt"):
+        self.n = 0
+
+    def run_json(self, workdir, agent, instruction, context_file=None):
+        self.n += 1
+        if self.n > 2:
+            return {"no_optimization": True, "reason": "done"}
+        return {"bottleneck": "b", "hypothesis": f"h{self.n}", "proposed_change": "c", "falsification": "f"}
+
+    def run(self, workdir, agent, instruction, context_file=None):
+        (Path(workdir) / "x.txt").write_text(f"change {self.n}")
+        return "changed"
+
+
+def git(cwd, *a):
+    subprocess.run(["git", *a], cwd=cwd, check=True, capture_output=True)
+
+
+def test_loop_accepts_then_rejects(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git(repo, "init", "-q")
+    (repo / "x.txt").write_text("orig")
+    git(repo, "add", "-A")
+    git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
+
+    cfg = Config(
+        project_id="p", repo_path=repo, work_dir=tmp_path / "work", oracle_command=[], max_iterations=3
+    )
+    db = Database(cfg.db_path)
+    g = GitManager(repo, cfg.worktrees_dir)
+    # baseline 1000; cand1 800 (accept); cand2 800 vs 800 (reject)
+    orch = Orchestrator(cfg, db, g, FakeOracle([1000, 800, 800]), FakeAgent())
+    start = g.resolve("HEAD")
+    best = orch.run()
+
+    assert best != start
+    rows = db.conn.execute("SELECT decision FROM experiments ORDER BY id").fetchall()
+    assert [r["decision"] for r in rows] == ["accepted", "rejected", "no_optimization"]
+    assert db.conn.execute("SELECT best_commit FROM projects").fetchone()[0] == best
+    assert (repo / "x.txt").read_text() == "orig"  # original working tree untouched
+    assert json.loads(db.get_experiment(1)["verification_result"])["comparison"]["accepted"]
+    db.close()

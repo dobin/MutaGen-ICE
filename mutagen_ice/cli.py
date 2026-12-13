@@ -1,0 +1,62 @@
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import sys
+
+from .config import load_config, register_project, resolve_config_path
+from .db import Database
+from .gitmgr import GitManager
+from .opencode import OpenCodeDriver
+from .oracle import CommandOracle
+from .orchestrator import Orchestrator, run_step
+from .setup import init_and_test
+
+
+def main(argv: list[str] | None = None) -> int:
+    p = argparse.ArgumentParser(prog="mutagen-ice")
+    sub = p.add_subparsers(dest="cmd", required=True)
+    r = sub.add_parser("run", help="run the optimization loop")
+    r.add_argument("config")
+    r.add_argument("--iterations", type=int, help="override max_iterations")
+    h = sub.add_parser("history", help="print experiment history")
+    h.add_argument("config")
+    i = sub.add_parser("init", help="set up working copy + git, then test build and exe")
+    i.add_argument("config")
+    args = p.parse_args(argv)
+
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    cfg = load_config(args.config)
+
+    if args.cmd == "init":
+        checks = init_and_test(cfg, GitManager(cfg.repo_path, cfg.worktrees_dir), run_step)
+        for c in checks:
+            print(f"[{'OK' if c.ok else 'FAIL'}] {c.name}: {c.detail}")
+        ok = all(c.ok for c in checks)
+        if ok:
+            dest = register_project(resolve_config_path(args.config), cfg)
+            print(f"[OK] registered project '{cfg.project_id}': {dest}")
+        print("init OK" if ok else "init FAILED")
+        return 0 if ok else 1
+
+    db = Database(cfg.db_path)
+
+    if args.cmd == "history":
+        for row in db.conn.execute(
+            "SELECT id, iteration, base_commit, candidate_commit, decision, decision_reason "
+            "FROM experiments WHERE project_id=? ORDER BY id", (cfg.project_id,)
+        ):
+            print(json.dumps(dict(row)))
+        return 0
+
+    git = GitManager(cfg.repo_path, cfg.worktrees_dir)
+    oracle = CommandOracle(cfg.oracle_command, cfg.artifacts_dir, cfg.oracle_timeout_s, cfg.exe_path)
+    agent = OpenCodeDriver(cfg.agent_timeout_s, cfg.opencode_model)
+    best = Orchestrator(cfg, db, git, oracle, agent).run(args.iterations)
+    print(f"best known commit: {best}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

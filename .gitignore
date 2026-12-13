@@ -1,0 +1,5 @@
+.mutagen
+*.pyc
+__pycache__
+projects/
+config.json

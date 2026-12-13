@@ -1,0 +1,60 @@
+from __future__ import annotations
+
+import subprocess
+from pathlib import Path
+
+
+class GitError(RuntimeError):
+    pass
+
+
+class GitManager:
+    """Never touches the original working tree: all candidates live in worktrees."""
+
+    def __init__(self, repo: Path, worktrees_dir: Path):
+        self.repo = repo
+        self.worktrees_dir = worktrees_dir
+
+    def _git(self, *args: str, cwd: Path | None = None) -> str:
+        r = subprocess.run(
+            ["git", *args], cwd=cwd or self.repo, capture_output=True, text=True, encoding="utf-8"
+        )
+        if r.returncode != 0:
+            raise GitError(f"git {' '.join(args)} failed: {r.stderr.strip()}")
+        return r.stdout.strip()
+
+    def resolve(self, ref: str) -> str:
+        return self._git("rev-parse", "--verify", f"{ref}^{{commit}}")
+
+    def create_worktree(self, name: str, base_commit: str) -> Path:
+        self.worktrees_dir.mkdir(parents=True, exist_ok=True)
+        path = self.worktrees_dir / name
+        if path.exists():
+            self.remove_worktree(path)
+        self._git("worktree", "add", "--detach", str(path), base_commit)
+        return path
+
+    def remove_worktree(self, path: Path) -> None:
+        try:
+            self._git("worktree", "remove", "--force", str(path))
+        except GitError:
+            pass
+        self._git("worktree", "prune")
+
+    def has_changes(self, workdir: Path) -> bool:
+        return bool(self._git("status", "--porcelain", cwd=workdir))
+
+    def commit_all(self, workdir: Path, message: str) -> str:
+        self._git("add", "-A", cwd=workdir)
+        self._git(
+            "-c", "user.name=mutagen-ice", "-c", "user.email=mutagen-ice@localhost",
+            "commit", "-m", message, cwd=workdir,
+        )
+        return self._git("rev-parse", "HEAD", cwd=workdir)
+
+    def tag(self, name: str, commit: str) -> None:
+        """Keep a ref so candidate commits survive worktree removal and gc."""
+        self._git("update-ref", f"refs/mutagen/{name}", commit)
+
+    def diff(self, base: str, head: str) -> str:
+        return self._git("diff", base, head)

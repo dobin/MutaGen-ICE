@@ -1,0 +1,17 @@
+{
+  "project_id": "example",
+  "repo_path": "../target-repo",
+  "oracle_command": ["python", "C:/path/to/oracle_wrapper.py", "--commit", "{commit}", "--workdir", "{workdir}", "--mode", "{run_type}"],
+  "build_command": ["make", "-j8"],
+  "test_command": ["make", "test"],
+
+  "work_dir": ".mutagen",
+  "base_ref": "HEAD",
+  "max_iterations": 5,
+  "analyst_agent": "analyst",
+  "implementer_agent": "implementer",
+  "acceptance": {
+    "min_runtime_improvement_pct": 2.0,
+    "max_memory_regression_pct": 10.0
+  }
+}

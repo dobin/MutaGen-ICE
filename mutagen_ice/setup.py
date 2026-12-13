@@ -1,0 +1,103 @@
+from __future__ import annotations
+
+import shutil
+import subprocess
+from dataclasses import dataclass
+from pathlib import Path
+
+from .config import Config
+from .gitmgr import GitManager
+
+
+def resolve_tool(cmd: list[str]) -> list[str]:
+    """Locate msbuild via vswhere when it is not on PATH (no Developer Prompt needed)."""
+    if not cmd or shutil.which(cmd[0]) or cmd[0].lower() not in ("msbuild", "msbuild.exe"):
+        return cmd
+    vswhere = Path(r"C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe")
+    if vswhere.exists():
+        r = subprocess.run(
+            [str(vswhere), "-latest", "-requires", "Microsoft.Component.MSBuild",
+             "-find", r"MSBuild\**\Bin\MSBuild.exe"],
+            capture_output=True, text=True,
+        )
+        found = r.stdout.strip().splitlines()
+        if found:
+            return [found[0], *cmd[1:]]
+    return cmd
+
+
+@dataclass
+class Check:
+    name: str
+    ok: bool
+    detail: str = ""
+
+
+def _gitignore_entries(cfg: Config) -> list[str]:
+    return [p for p in cfg.copy_exclude if p != ".git"] + [".mutagen/"]
+
+
+def prepare_repo(cfg: Config, git: GitManager) -> list[Check]:
+    """Copy source_path to repo_path (if needed) and make sure it is a git repo with a commit."""
+    checks: list[Check] = []
+    repo = cfg.repo_path
+    if cfg.source_path:
+        if not cfg.source_path.is_dir():
+            return [Check("source", False, f"source_path not found: {cfg.source_path}")]
+        if not repo.exists() or not any(repo.iterdir()):
+            shutil.copytree(
+                cfg.source_path, repo, dirs_exist_ok=True,
+                ignore=shutil.ignore_patterns(*cfg.copy_exclude),
+            )
+            checks.append(Check("copy", True, f"{cfg.source_path} -> {repo}"))
+        else:
+            checks.append(Check("copy", True, f"working copy exists, kept: {repo}"))
+    elif not repo.is_dir():
+        return [Check("repo", False, f"repo_path not found: {repo}")]
+
+    if not (repo / ".git").exists():
+        git._git("init", "-q")
+        checks.append(Check("git init", True, str(repo)))
+    gi = repo / ".gitignore"
+    if not gi.exists():
+        gi.write_text("\n".join(_gitignore_entries(cfg)) + "\n", encoding="utf-8")
+    try:
+        head = git.resolve(cfg.base_ref)
+    except Exception:
+        git._git("add", "-A")
+        git._git(
+            "-c", "user.name=mutagen-ice", "-c", "user.email=mutagen-ice@localhost",
+            "commit", "-qm", "mutagen-ice: initial import",
+        )
+        head = git.resolve(cfg.base_ref)
+        checks.append(Check("git commit", True, f"initial import {head[:10]}"))
+    else:
+        checks.append(Check("git commit", True, f"{cfg.base_ref} = {head[:10]}"))
+    if git.has_changes(repo):
+        checks.append(Check("git clean", False, "working copy has uncommitted changes; commit or discard them"))
+    return checks
+
+
+def init_and_test(cfg: Config, git: GitManager, run_step) -> list[Check]:
+    """Prepare the repo, then build (and test) a pristine worktree exactly like the loop will."""
+    checks = prepare_repo(cfg, git)
+    if not all(c.ok for c in checks):
+        return checks
+    if not cfg.build_command:
+        return checks + [Check("build", False, "build_command is not set")]
+    if not cfg.exe_path:
+        checks.append(Check("exe_path", False, "exe_path is not set in config"))
+
+    wt = git.create_worktree("init-check", git.resolve(cfg.base_ref))
+    try:
+        build = run_step(cfg.build_command, wt, cfg.step_timeout_s)
+        checks.append(Check("build", build.ok, "" if build.ok else build.output))
+        if build.ok and cfg.exe_path:
+            exe = wt / cfg.exe_path
+            checks.append(Check("exe", exe.is_file(), str(exe) if exe.is_file() else f"not produced: {cfg.exe_path}"))
+        if build.ok and cfg.test_command:
+            t = run_step(cfg.test_command, wt, cfg.step_timeout_s)
+            checks.append(Check("tests", t.ok, "" if t.ok else t.output))
+    finally:
+        git.remove_worktree(wt)
+    return checks

@@ -1,0 +1,31 @@
+# MutaGen-ICE
+
+Oracle-driven optimization loop (Phase 1, see `docs/IDEA.md`). Python controls the
+state machine; OpenCode analyses (read-only) and implements; the oracle measures;
+deterministic code decides.
+
+```
+best commit -> oracle (exploration) -> analyst hypothesis -> implementer in git worktree
+            -> build + tests -> oracle (verification) -> accept/reject -> repeat
+```
+
+## Setup
+1. Copy `agents/*.md` into the target repo's `.opencode/agents/` (or `~/.config/opencode/agents/`).
+2. Copy `config.example.json` to `config.json`, edit it. `source_path` is your original project; `init`
+   copies it to `<work_dir>/repo` (the working copy), and `exe_path` is the built exe relative to the repo root.
+   `oracle_command` is your existing harness; it is run
+   in the worktree with `{workdir}`, `{commit}`, `{run_type}` (`exploration`|`verification`), `{exe}`
+   substituted and must print a JSON object with at least `runtime_ms`
+   (optional: `memory_peak_mb`, `correctness_passed`, `hotspots`, `environment`).
+3. `python -m mutagen_ice.cli init config.json` copies the source, runs `git init` + initial commit, then builds
+   a pristine worktree and checks the exe (and `test_command`) is produced. `msbuild` is found via vswhere.
+4. After a successful `init` the config is copied to `projects/<project_id>/config.json` (paths made absolute), so
+   you can use the project name instead of the file: `python -m mutagen_ice.cli run SimpleTestApp` ·
+   `... history SimpleTestApp`. Any command also still accepts a config file path.
+
+State lives in `<work_dir>`: `experiments.db` (projects, experiments, oracle_runs),
+`artifacts/` (oracle raw output, hypotheses, patches), `worktrees/` (temporary). Each candidate
+commit is kept under `refs/mutagen/experiment-NNNN` in the target repo; the original working
+tree is never modified. The best-known commit only advances on accepted experiments.
+
+Tests: `python -m pytest tests`

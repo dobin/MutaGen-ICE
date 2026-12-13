@@ -1,11 +1,14 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 from pathlib import Path
 
 from .oracle import _last_json_object
+
+AGENTS_ROOT = Path(__file__).resolve().parent.parent  # contains agents/
 
 
 class AgentError(RuntimeError):
@@ -27,9 +30,12 @@ class OpenCodeDriver:
         if context_file:
             cmd += ["--file", str(context_file)]
         cmd += ["--", instruction]
+        # Load agents/*.md from this repo instead of the target repo.
+        env = {**os.environ, "OPENCODE_CONFIG_DIR": str(AGENTS_ROOT)}
         try:
             r = subprocess.run(
-                cmd, cwd=workdir, capture_output=True, text=True, encoding="utf-8", timeout=self.timeout_s
+                cmd, cwd=workdir, capture_output=True, text=True, encoding="utf-8",
+                timeout=self.timeout_s, env=env,
             )
         except subprocess.TimeoutExpired as e:
             raise AgentError(f"agent '{agent}' timed out after {self.timeout_s}s") from e

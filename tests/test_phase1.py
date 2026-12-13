@@ -2,32 +2,62 @@ from __future__ import annotations
 
 import json
 import subprocess
+import sys
 from pathlib import Path
 
-from mutagen_ice.config import AcceptanceRules, Config
+import pytest
+
+from mutagen_ice.config import Config
 from mutagen_ice.db import Database
 from mutagen_ice.evaluation import evaluate
 from mutagen_ice.gitmgr import GitManager
 from mutagen_ice.opencode import extract_text
-from mutagen_ice.oracle import Oracle, OracleResult
+from mutagen_ice.oracle import CommandOracle, Oracle, OracleResult, _normalize_metrics
 from mutagen_ice.orchestrator import Orchestrator
 
 
-def R(rt, mem=None, ok=True):
-    m = {"runtime_ms": rt, "correctness_passed": ok}
-    if mem is not None:
-        m["memory_peak_mb"] = mem
-    return OracleResult("c", m)
+def A(title, severity="High", category="process", source="test"):
+    return {"source": source, "title": title, "severity": severity, "category": category}
 
 
-def test_evaluate_rules():
-    rules = AcceptanceRules()
-    assert evaluate(R(1000, 100), R(900, 105), True, True, rules).accepted
-    assert not evaluate(R(1000), R(995), True, True, rules).accepted
-    assert not evaluate(R(1000, 100), R(800, 150), True, True, rules).accepted
-    assert not evaluate(R(1000), R(500), False, True, rules).accepted
-    assert not evaluate(R(1000), R(500), True, False, rules).accepted
-    assert not evaluate(R(1000), R(500, ok=False), True, True, rules).accepted
+def D(alerts=(), ok=True):
+    return OracleResult("c", {"alerts": list(alerts), "correctness_passed": ok})
+
+
+def test_evaluate_alert_rules():
+    a, b = A("A"), A("B")
+    assert evaluate(D([a]), D([]), True, True).accepted  # no alerts
+    assert evaluate(D([]), D([]), True, True).accepted  # still no alerts
+    assert evaluate(D([a]), D([b]), True, True).accepted  # different alerts
+    assert not evaluate(D([a]), D([a]), True, True).accepted  # same alerts
+    assert not evaluate(D([a]), D([a], ok=False), True, True).accepted
+    assert not evaluate(D([a]), D([b]), False, True).accepted
+    assert not evaluate(D([a]), D([b]), True, False).accepted
+    assert not evaluate(D([a]), OracleResult("c", {"status": "ok"}), True, True).accepted
+    assert not evaluate(D([a]), None, True, True).accepted
+
+
+def test_normalize_detection_metrics():
+    m = _normalize_metrics({"status": "ok", "detected": False, "alerts": [1, 2]})
+    assert m["alert_count"] == 2
+    assert m["correctness_passed"] is True
+    m = _normalize_metrics({"status": "virus", "detected": True, "alerts": []})
+    assert m["alert_count"] == 0
+    assert m["correctness_passed"] is True  # detections are valid measurements
+    with pytest.raises(ValueError):
+        _normalize_metrics({"runtime_ms": 1000})
+
+
+def test_command_oracle_accepts_detonate_json(tmp_path):
+    script = (
+        "import json; print(json.dumps(dict(status='ok', detected=False, "
+        "alerts=[], runtime=10)))"
+    )
+    oracle = CommandOracle([sys.executable, "-c", script], tmp_path / "artifacts")
+    result = oracle.run("deadbeef", tmp_path, "exploration")
+    assert result.alerts == []
+    assert result.alert_signatures == frozenset()
+    assert result.correctness_passed
 
 
 def test_extract_text():
@@ -37,11 +67,11 @@ def test_extract_text():
 
 
 class FakeOracle(Oracle):
-    def __init__(self, runtimes):
-        self.runtimes = list(runtimes)
+    def __init__(self, alert_sets):
+        self.alert_sets = list(alert_sets)
 
     def run(self, commit, workdir, run_type):
-        return OracleResult(commit, {"runtime_ms": self.runtimes.pop(0)})
+        return OracleResult(commit, {"alerts": self.alert_sets.pop(0)})
 
 
 class FakeAgent:
@@ -76,8 +106,10 @@ def test_loop_accepts_then_rejects(tmp_path):
     )
     db = Database(cfg.db_path)
     g = GitManager(repo, cfg.worktrees_dir)
-    # baseline 1000; cand1 800 (accept); cand2 800 vs 800 (reject)
-    orch = Orchestrator(cfg, db, g, FakeOracle([1000, 800, 800]), FakeAgent())
+    # baseline alert A; cand1 alert B (different -> accept); cand2 alert B (same -> reject)
+    orch = Orchestrator(
+        cfg, db, g, FakeOracle([[A("A")], [A("B")], [A("B")]]), FakeAgent()
+    )
     start = g.resolve("HEAD")
     best = orch.run()
 

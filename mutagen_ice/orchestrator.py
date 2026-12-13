@@ -162,7 +162,7 @@ class Orchestrator:
             self.git.remove_worktree(cand_wt)
 
         # 6. Decision (deterministic)
-        ev = evaluate(baseline, candidate, build.ok, tests.ok, cfg.acceptance)
+        ev = evaluate(baseline, candidate, build.ok, tests.ok)
         db.update_experiment(
             exp_id,
             state="ACCEPTED" if ev.accepted else "REJECTED",

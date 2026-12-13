@@ -1,7 +1,8 @@
 {
   "project_id": "example",
   "repo_path": "../target-repo",
-  "oracle_command": ["python", "C:/path/to/oracle_wrapper.py", "--commit", "{commit}", "--workdir", "{workdir}", "--mode", "{run_type}"],
+  "exe_path": "build/app",
+  "oracle_command": ["python", "C:/Users/dobin/source/DetonatorAgent/detonate.py", "--file", "{exe}", "--server", "http://localhost:8080", "--json"],
   "build_command": ["make", "-j8"],
   "test_command": ["make", "test"],
 
@@ -9,9 +10,5 @@
   "base_ref": "HEAD",
   "max_iterations": 5,
   "analyst_agent": "analyst",
-  "implementer_agent": "implementer",
-  "acceptance": {
-    "min_runtime_improvement_pct": 2.0,
-    "max_memory_regression_pct": 10.0
-  }
+  "implementer_agent": "implementer"
 }

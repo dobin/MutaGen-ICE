@@ -12,7 +12,11 @@ class OracleError(RuntimeError):
 
 @dataclass
 class OracleResult:
-    """Structured oracle output. `metrics` must contain runtime_ms; the rest is optional."""
+    """Structured DetonatorAgent oracle output.
+
+    Metrics come from `detonate.py --json`: `detected`, `alerts`, optional
+    `alert_count`, with `correctness_passed` derived from `status != "error"`.
+    """
 
     commit: str
     metrics: dict
@@ -20,17 +24,39 @@ class OracleResult:
     environment: dict = field(default_factory=dict)
 
     @property
-    def runtime_ms(self) -> float:
-        return float(self.metrics["runtime_ms"])
-
-    @property
-    def memory_peak_mb(self) -> float | None:
-        v = self.metrics.get("memory_peak_mb")
-        return None if v is None else float(v)
-
-    @property
     def correctness_passed(self) -> bool:
         return bool(self.metrics.get("correctness_passed", True))
+
+    @property
+    def has_alert_metrics(self) -> bool:
+        return any(k in self.metrics for k in ("detected", "alerts", "alert_count"))
+
+    @property
+    def alerts(self) -> list[dict]:
+        alerts = self.metrics.get("alerts")
+        return [a for a in alerts if isinstance(a, dict)] if isinstance(alerts, list) else []
+
+    @property
+    def alert_signatures(self) -> frozenset[tuple[str, ...]]:
+        """Stable identity of the returned alerts, ignoring volatile IDs/timestamps."""
+        return frozenset(_alert_signature(a) for a in self.alerts)
+
+
+_ALERT_IDENTITY_FIELDS = (
+    ("source",),
+    ("title",),
+    ("severity",),
+    ("category",),
+    ("detectionSource", "detection_source"),
+)
+
+
+def _alert_signature(alert: dict) -> tuple[str, ...]:
+    parts = []
+    for names in _ALERT_IDENTITY_FIELDS:
+        value = next((alert[n] for n in names if n in alert), "")
+        parts.append("" if value is None else str(value).strip().casefold())
+    return tuple(parts)
 
 
 class Oracle:
@@ -42,9 +68,9 @@ class CommandOracle(Oracle):
     """Adapter for an existing oracle/VM harness exposed as a command.
 
     The command is executed with placeholders {workdir}, {commit}, {run_type}
-    ("exploration" | "verification") substituted. It must print a JSON object
-    on stdout, e.g. {"runtime_ms": 1250, "memory_peak_mb": 240,
-    "correctness_passed": true, "hotspots": [...], "environment": {...}}.
+    ("exploration" | "verification") and {exe} substituted. It must print one
+    JSON object on stdout in DetonatorAgent's format, e.g.
+    {"status": "ok", "detected": false, "alerts": [], "runtime": 10}.
     """
 
     def __init__(
@@ -73,14 +99,30 @@ class CommandOracle(Oracle):
         if r.returncode != 0:
             raise OracleError(f"oracle exited {r.returncode}: {r.stderr.strip()[-500:]}")
         try:
-            metrics = _last_json_object(r.stdout)
-            float(metrics["runtime_ms"])
-        except (ValueError, KeyError, TypeError) as e:
-            raise OracleError(f"oracle output is not valid metrics JSON with runtime_ms: {e}") from e
+            metrics = _normalize_metrics(_last_json_object(r.stdout))
+        except (ValueError, TypeError) as e:
+            raise OracleError(f"oracle output is not valid metrics JSON: {e}") from e
         env = metrics.pop("environment", None)
         return OracleResult(
             commit=commit, metrics=metrics, raw_path=str(raw), environment=env if isinstance(env, dict) else {}
         )
+
+
+def _normalize_metrics(metrics: dict) -> dict:
+    """Validate DetonatorAgent metrics and fill in the detection defaults.
+
+    `detected` or `alerts` is required; `alert_count` and `correctness_passed`
+    are derived when missing. A detection (`status: "virus"`) is a valid
+    measurement, so only `status: "error"` fails correctness.
+    """
+    if not any(k in metrics for k in ("detected", "alerts", "alert_count")):
+        raise ValueError("expected detection metrics (detected/alerts/alert_count)")
+    alerts = metrics.get("alerts")
+    if "alert_count" not in metrics:
+        metrics["alert_count"] = len(alerts) if isinstance(alerts, list) else 0
+    if "correctness_passed" not in metrics and "status" in metrics:
+        metrics["correctness_passed"] = metrics["status"] != "error"
+    return metrics
 
 
 def _last_json_object(text: str) -> dict:

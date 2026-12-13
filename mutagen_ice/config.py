@@ -6,12 +6,6 @@ from pathlib import Path
 
 
 @dataclass
-class AcceptanceRules:
-    min_runtime_improvement_pct: float = 2.0
-    max_memory_regression_pct: float = 10.0
-
-
-@dataclass
 class Config:
     project_id: str
     repo_path: Path
@@ -32,7 +26,6 @@ class Config:
     analyst_agent: str = "analyst"
     implementer_agent: str = "implementer"
     opencode_model: str | None = None
-    acceptance: AcceptanceRules = field(default_factory=AcceptanceRules)
 
     @property
     def db_path(self) -> Path:
@@ -83,7 +76,7 @@ def load_config(path: str | Path) -> Config:
         q = Path(p)
         return q if q.is_absolute() else (base / q).resolve()
 
-    acc = AcceptanceRules(**raw.pop("acceptance", {}))
+    raw.pop("acceptance", None)  # obsolete: success is defined by alert changes
     work = resolve(raw.pop("work_dir", ".mutagen"))
     src_raw = raw.pop("source_path", None)
     source = resolve(src_raw) if src_raw else None
@@ -94,4 +87,4 @@ def load_config(path: str | Path) -> Config:
         repo = work / "repo"  # local working copy
     else:
         raise ValueError("config needs repo_path or source_path")
-    return Config(repo_path=repo, work_dir=work, source_path=source, acceptance=acc, **raw)
+    return Config(repo_path=repo, work_dir=work, source_path=source, **raw)

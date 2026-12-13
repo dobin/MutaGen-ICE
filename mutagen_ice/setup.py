@@ -5,7 +5,7 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
-from .config import Config
+from .config import PROJECTS_DIR, Config
 from .gitmgr import GitManager
 
 
@@ -24,6 +24,29 @@ def resolve_tool(cmd: list[str]) -> list[str]:
         if found:
             return [found[0], *cmd[1:]]
     return cmd
+
+
+def delete_project(cfg: Config) -> list[str]:
+    """Remove the registered config and the work_dir (working copy, db, artifacts). Never touches source_path."""
+    import os
+    import stat
+
+    def _rw(func, p, _exc):  # git objects are read-only on Windows
+        os.chmod(p, stat.S_IWRITE)
+        func(p)
+
+    work = cfg.work_dir.resolve()
+    if cfg.source_path and (work == cfg.source_path.resolve() or work in cfg.source_path.resolve().parents):
+        raise RuntimeError(f"refusing to delete {work}: it contains source_path")
+    removed = []
+    if work.exists():
+        shutil.rmtree(work, onerror=_rw)
+        removed.append(str(work))
+    reg = PROJECTS_DIR / cfg.project_id
+    if reg.exists():
+        shutil.rmtree(reg, onerror=_rw)
+        removed.append(str(reg))
+    return removed
 
 
 @dataclass

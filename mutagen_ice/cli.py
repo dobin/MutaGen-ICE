@@ -11,7 +11,7 @@ from .gitmgr import GitManager
 from .opencode import OpenCodeDriver
 from .oracle import CommandOracle
 from .orchestrator import Orchestrator, run_step
-from .setup import init_and_test
+from .setup import delete_project, init_and_test
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -24,10 +24,21 @@ def main(argv: list[str] | None = None) -> int:
     h.add_argument("config")
     i = sub.add_parser("init", help="set up working copy + git, then test build and exe")
     i.add_argument("config")
+    d = sub.add_parser("delete", help="delete a project: registered config + work_dir (working copy, db)")
+    d.add_argument("config", help="project name or config file")
+    d.add_argument("-y", "--yes", action="store_true", help="don't ask for confirmation")
     args = p.parse_args(argv)
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     cfg = load_config(args.config)
+
+    if args.cmd == "delete":
+        if not args.yes and input(f"Delete project '{cfg.project_id}' incl. {cfg.work_dir}? [y/N] ").lower() != "y":
+            print("aborted")
+            return 1
+        for r in delete_project(cfg):
+            print(f"deleted {r}")
+        return 0
 
     if args.cmd == "init":
         checks = init_and_test(cfg, GitManager(cfg.repo_path, cfg.worktrees_dir), run_step)

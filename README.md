@@ -22,6 +22,8 @@ best commit -> oracle (exploration) -> analyst hypothesis -> implementer in git 
 4. After a successful `init` the config is copied to `projects/<project_id>/config.json` (paths made absolute), so
    you can use the project name instead of the file: `python -m mutagen_ice.cli run SimpleTestApp` ·
    `... history SimpleTestApp`. Any command also still accepts a config file path.
+   `... delete SimpleTestApp [-y]` removes the registered config and the work_dir (working copy, db); the
+   original `source_path` is never touched.
 
 State lives in `<work_dir>`: `experiments.db` (projects, experiments, oracle_runs),
 `artifacts/` (oracle raw output, hypotheses, patches), `worktrees/` (temporary). Each candidate

@@ -26,7 +26,7 @@ from mutagen_ice.functionality import (
 )
 from mutagen_ice.gitmgr import GitManager
 from mutagen_ice.oracle import Oracle, OracleResult
-from mutagen_ice.orchestrator import Orchestrator
+from mutagen_ice.orchestrator import Orchestrator, RunAborted
 
 
 def A(title, severity="High", category="process", source="test"):
@@ -291,6 +291,22 @@ def test_functionality_snapshot_failure_is_check_error(tmp_path):
         verifier.check("deadbeef", workdir, "verification")
 
 
+def test_functionality_result_detected_flag():
+    detected = FunctionalityResult(
+        False,
+        "program did not execute",
+        executed=False,
+        metrics={"status": "virus", "detectionStage": "write"},
+    )
+    assert detected.detected
+    assert FunctionalityResult(
+        False, "blocked", executed=False, metrics={"alerts": [{"title": "Alert"}]}
+    ).detected
+    assert FunctionalityResult(
+        True, "ok", executed=True, metrics={"status": "ok", "detected": False, "alerts": []}
+    ).detected is False
+
+
 def test_evaluate_rejects_failed_functionality():
     a = A("A")
     b = A("B")
@@ -439,6 +455,42 @@ def test_orchestrator_rejects_candidate_when_functionality_fails(tmp_path):
     assert functionality_db["candidate"]["ok"] is False
     verification = json.loads(row["verification_result"])
     assert verification["functionality"]["callback"] is False
+    db.close()
+
+
+def test_orchestrator_aborts_when_baseline_functionality_still_detected(tmp_path):
+    repo = _make_repo(tmp_path)
+    cfg = Config(
+        project_id="p", repo_path=repo, work_dir=tmp_path / "work",
+        oracle_command=[], max_iterations=5,
+        functionality_check=FunctionalityCheckConfig(
+            droppath=r"C:\rededr\data", require_callback=False
+        ),
+    )
+    db = Database(cfg.db_path)
+    g = GitManager(repo, cfg.worktrees_dir)
+    oracle = _FakeOracle([[A("A")]])
+    functionality = _ScriptedFunctionality([
+        FunctionalityResult(
+            False,
+            "program did not execute (status=virus, detectionStage=write, "
+            "detectionEvidence=defender_file_alert)",
+            executed=False,
+            metrics={"status": "virus", "detectionStage": "write",
+                     "detectionEvidence": "defender_file_alert"},
+        ),
+    ])
+    with pytest.raises(RunAborted) as err:
+        Orchestrator(
+            cfg, db, g, oracle, _FakeAgent(), functionality=functionality
+        ).run()
+    assert "exclusion" in str(err.value)
+    assert r"C:\rededr\data" in str(err.value)
+    assert functionality.runs == 1  # no retry of the same failing baseline
+    assert oracle.runs == 0
+    rows = db.experiments("p")
+    assert len(rows) == 1
+    assert rows[0]["decision"] == "failed"
     db.close()
 
 

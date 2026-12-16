@@ -79,6 +79,26 @@ class FunctionalityResult:
             "raw_path": self.raw_path,
         }
 
+    @property
+    def detected(self) -> bool:
+        """Whether the functionality run still triggered an AV detection.
+
+        On the baseline this means the whitelisted path is not actually
+        excluded by the AV, so the program can never execute there.
+        """
+        m = self.metrics
+        if m.get("detected") is True:
+            return True
+        if str(m.get("status", "")).lower() in {"virus", "malicious", "detected"}:
+            return True
+        alerts = m.get("alerts")
+        if isinstance(alerts, list) and alerts:
+            return True
+        alert_count = m.get("alert_count")
+        if isinstance(alert_count, (int, float)) and alert_count > 0:
+            return True
+        return bool(m.get("detectionStage") or m.get("detectionEvidence"))
+
 
 def _program_executed(metrics: dict) -> bool:
     if metrics.get("status") == "error":

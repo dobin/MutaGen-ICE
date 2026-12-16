@@ -107,8 +107,10 @@ being blocked at write time. The check passes when the program executed and, if
 a callback plugin is configured, a new callback/session ID appears. C2-specific
 logic (such as AdaptixC2's `/login` + `/agent/list` polling) lives in
 `mutagen_ice/callbacks/` behind the `CallbackIntegration` interface. A failed
-functionality check rejects the candidate without running the detection oracle;
-a failed baseline fails the experiment.
+functionality check rejects the candidate without running the detection oracle.
+If the baseline is still detected in the whitelisted path, the run aborts and
+tells the user to check the AV exclusion; other baseline failures fail the
+experiment.
 
 ### Stage 5 — Verification
 

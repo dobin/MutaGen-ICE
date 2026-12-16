@@ -10,7 +10,7 @@ from .db import Database
 from .gitmgr import GitManager
 from .opencode import OpenCodeDriver
 from .oracle import CommandOracle
-from .orchestrator import Orchestrator, run_step
+from .orchestrator import Orchestrator, RunAborted, run_step
 from .report import format_experiments_table
 from .setup import delete_project, init_and_test, reset_project
 from .threat_intel import ThreatIntel
@@ -107,7 +107,10 @@ def main(argv: list[str] | None = None) -> int:
     agent = OpenCodeDriver(
         cfg.agent_timeout_s, cfg.opencode_model, work_dir=cfg.work_dir, artifacts_dir=cfg.artifacts_dir
     )
-    best = Orchestrator(cfg, db, git, oracle, agent).run(args.iterations)
+    try:
+        best = Orchestrator(cfg, db, git, oracle, agent).run(args.iterations)
+    except RunAborted:
+        return 1
     print(f"best known commit: {best}")
     if args.table:
         print()

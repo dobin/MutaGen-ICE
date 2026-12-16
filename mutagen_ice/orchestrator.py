@@ -20,6 +20,10 @@ log = logging.getLogger("mutagen_ice")
 REQUIRED_HYPOTHESIS_KEYS = ("detection_trigger", "hypothesis", "proposed_change", "falsification")
 
 
+class RunAborted(RuntimeError):
+    """The run cannot continue because of a setup/configuration mistake."""
+
+
 @dataclass
 class StepResult:
     ok: bool
@@ -127,6 +131,10 @@ class Orchestrator:
             log.info("iteration %d (experiment %d): base %s", iteration, exp_id, best[:10])
             try:
                 outcome, baseline = self._iterate(exp_id, iteration, best, baseline)
+            except RunAborted as e:
+                log.error("experiment %d aborted: %s", exp_id, e)
+                self.db.update_experiment(exp_id, state="FAILED", decision="failed", decision_reason=str(e))
+                raise
             except (OracleError, AgentError, RuntimeError) as e:
                 log.error("experiment %d failed: %s", exp_id, e)
                 self.db.update_experiment(exp_id, state="FAILED", decision="failed", decision_reason=str(e))
@@ -193,6 +201,24 @@ class Orchestrator:
                 db.update_experiment(exp_id, functionality_result=functionality_record)
                 log.info("baseline functionality: %s", describe_functionality(baseline_func))
                 if not baseline_func.ok:
+                    if baseline_func.detected:
+                        droppath = (
+                            cfg.functionality_check.droppath
+                            if cfg.functionality_check is not None
+                            else None
+                        )
+                        where = (
+                            f"the whitelisted drop path '{droppath}'"
+                            if droppath
+                            else "the whitelisted functionality drop path"
+                        )
+                        raise RunAborted(
+                            f"baseline functionality check detected the program for {best[:10]} "
+                            f"in {where}: {baseline_func.reason}. The AV is still blocking the "
+                            "program, which usually means the exclusion/whitelist for that path is "
+                            "missing or wrong. Configure the AV exclusion/whitelist for that path "
+                            "(functionality_check.droppath) and retry; aborting run."
+                        )
                     raise RuntimeError(
                         f"baseline functionality check failed for {best[:10]}: {baseline_func.reason}"
                     )

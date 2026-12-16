@@ -7,8 +7,10 @@ from pathlib import Path
 
 import pytest
 
+from mutagen_ice.callbacks import CallbackError, available_callbacks, create_callback
+from mutagen_ice.callbacks.adaptixc2 import AdaptixC2Integration
 from mutagen_ice.config import (
-    AdaptixC2Config,
+    CallbackConfig,
     Config,
     FunctionalityCheckConfig,
     load_config,
@@ -17,8 +19,6 @@ from mutagen_ice.config import (
 from mutagen_ice.db import Database
 from mutagen_ice.evaluation import evaluate
 from mutagen_ice.functionality import (
-    AdaptixC2Client,
-    AdaptixC2Error,
     FunctionalityError,
     FunctionalityResult,
     FunctionalityVerifier,
@@ -65,6 +65,17 @@ class _FakeResponse:
         return False
 
 
+def _adaptix_client(**options):
+    opts = {"endpoint": "https://127.0.0.1:4321/endpoint", **options}
+    return AdaptixC2Integration.from_config(CallbackConfig(type="adaptixc2", options=opts))
+
+
+def test_callback_registry_has_adaptixc2_and_reports_unknown_types():
+    assert "adaptixc2" in available_callbacks()
+    with pytest.raises(ValueError, match="unknown callback type 'nope'.*adaptixc2"):
+        create_callback(CallbackConfig(type="nope"))
+
+
 def test_adaptix_client_login_and_list_agents(monkeypatch):
     calls = []
 
@@ -79,10 +90,12 @@ def test_adaptix_client_login_and_list_agents(monkeypatch):
             {"a_id": "beef", "a_computer": "vm", "a_session_key": "c2VjcmV0"},
         ])
 
-    monkeypatch.setattr("mutagen_ice.functionality.urllib.request.urlopen", fake_urlopen)
-    client = AdaptixC2Client("https://127.0.0.1:4321/endpoint", password="pass")
-    agents = client.list_agents()
-    assert [a["a_id"] for a in agents] == ["beef"]
+    monkeypatch.setattr("mutagen_ice.callbacks.adaptixc2.urllib.request.urlopen", fake_urlopen)
+    client = _adaptix_client(password="pass")
+    agents = client.list_callbacks()
+    assert [a["id"] for a in agents] == ["beef"]
+    assert agents[0]["computer"] == "vm"
+    assert "session_key" not in agents[0]
     assert client.snapshot() == {"beef"}
     assert calls[0][0] == "POST"
     assert calls[0][1].endswith("/endpoint/login")
@@ -96,8 +109,8 @@ def test_adaptix_client_handles_null_agent_list(monkeypatch):
             return _FakeResponse({"access_token": "tok"})
         return _FakeResponse(None)
 
-    monkeypatch.setattr("mutagen_ice.functionality.urllib.request.urlopen", fake_urlopen)
-    assert AdaptixC2Client("https://127.0.0.1:4321/endpoint").list_agents() == []
+    monkeypatch.setattr("mutagen_ice.callbacks.adaptixc2.urllib.request.urlopen", fake_urlopen)
+    assert _adaptix_client().list_callbacks() == []
 
 
 def test_adaptix_client_detects_new_agent_and_omits_session_key(monkeypatch):
@@ -110,23 +123,29 @@ def test_adaptix_client_detects_new_agent_and_omits_session_key(monkeypatch):
     def fake_urlopen(request, timeout=None, context=None):
         return _FakeResponse(responses.pop(0))
 
-    monkeypatch.setattr("mutagen_ice.functionality.urllib.request.urlopen", fake_urlopen)
-    client = AdaptixC2Client("https://127.0.0.1:4321/endpoint", timeout_s=1, poll_interval_s=0.01)
+    monkeypatch.setattr("mutagen_ice.callbacks.adaptixc2.urllib.request.urlopen", fake_urlopen)
+    client = AdaptixC2Integration.from_config(CallbackConfig(
+        type="adaptixc2",
+        timeout_s=1,
+        poll_interval_s=0.01,
+        options={"endpoint": "https://127.0.0.1:4321/endpoint"},
+    ))
     before = client.snapshot()
-    agent = client.wait_for_new_agent(before)
+    agent = client.wait_for_new_callback(before)
     assert agent is not None
     assert agent["id"] == "new"
     assert agent["computer"] == "win11"
     assert "a_session_key" not in agent
+    assert "session_key" not in agent
 
 
 def test_adaptix_client_login_error_is_reported(monkeypatch):
     def fake_urlopen(request, timeout=None, context=None):
         raise OSError("connection refused")
 
-    monkeypatch.setattr("mutagen_ice.functionality.urllib.request.urlopen", fake_urlopen)
-    with pytest.raises(AdaptixC2Error, match="connection refused"):
-        AdaptixC2Client("https://127.0.0.1:4321/endpoint").login()
+    monkeypatch.setattr("mutagen_ice.callbacks.adaptixc2.urllib.request.urlopen", fake_urlopen)
+    with pytest.raises(CallbackError, match="connection refused"):
+        _adaptix_client().login()
 
 
 def test_derive_functionality_command_adds_droppath_and_runtime():
@@ -179,6 +198,8 @@ def test_functionality_blocks_passed_if_not_executed(tmp_path):
 
 
 class _FakeAdaptix:
+    label = "AdaptixC2 beacon"
+
     def __init__(self, new_agent):
         self.new_agent = new_agent
         self.snapshots = 0
@@ -187,7 +208,7 @@ class _FakeAdaptix:
         self.snapshots += 1
         return {"old"}
 
-    def wait_for_new_agent(self, before_ids, timeout_s=None):
+    def wait_for_new_callback(self, before_ids, timeout_s=None):
         assert before_ids == {"old"}
         return self.new_agent
 
@@ -232,8 +253,21 @@ def test_functionality_callback_success(tmp_path):
     result = verifier.check("deadbeef", workdir, "verification")
     assert result.ok
     assert result.callback is True
-    assert result.agent["id"] == "new-id"
+    assert result.callback_info["id"] == "new-id"
     assert "new-id" in result.reason
+
+
+def test_functionality_unknown_callback_plugin_is_config_error(tmp_path):
+    workdir = tmp_path / "wt"
+    workdir.mkdir()
+    (workdir / "app.exe").write_text("x")
+    cfg = FunctionalityCheckConfig(
+        command=[sys.executable, "-c", _exec_ok_script()],
+        require_callback=True,
+        callback=CallbackConfig(type="not-a-c2"),
+    )
+    with pytest.raises(FunctionalityError, match="unknown callback type"):
+        FunctionalityVerifier(cfg, [], tmp_path / "artifacts", exe_path="app.exe")
 
 
 def test_functionality_snapshot_failure_is_check_error(tmp_path):
@@ -242,8 +276,10 @@ def test_functionality_snapshot_failure_is_check_error(tmp_path):
     (workdir / "app.exe").write_text("x")
 
     class _BrokenAdaptix:
+        label = "AdaptixC2 beacon"
+
         def snapshot(self):
-            raise AdaptixC2Error("login failed")
+            raise CallbackError("login failed")
 
     cfg = FunctionalityCheckConfig(
         command=[sys.executable, "-c", _exec_ok_script()], require_callback=True
@@ -261,11 +297,11 @@ def test_evaluate_rejects_failed_functionality():
     assert evaluate(D([a]), D([b]), True, True, functionality_ok=True).accepted
     ev = evaluate(
         D([a]), D([b]), True, True,
-        functionality_ok=False, functionality_reason="program executed, but no new AdaptixC2 beacon",
+        functionality_ok=False, functionality_reason="program executed, but no new callback",
     )
     assert not ev.accepted
     assert "functionality check failed" in ev.reason
-    assert "no new AdaptixC2 beacon" in ev.reason
+    assert "no new callback" in ev.reason
 
 
 def test_parse_functionality_check_config():
@@ -274,18 +310,33 @@ def test_parse_functionality_check_config():
     enabled = parse_functionality_check({
         "enabled": True,
         "droppath": r"C:\rededr\data",
-        "adaptixc2": {"endpoint": "https://127.0.0.1:4321/endpoint"},
+        "callback": {
+            "type": "adaptixc2",
+            "timeout_s": 20,
+            "poll_interval_s": 0.5,
+            "endpoint": "https://127.0.0.1:4321/endpoint",
+        },
     })
     assert enabled is not None and enabled.enabled
     assert enabled.droppath == r"C:\rededr\data"
     assert enabled.require_callback is True
-    assert enabled.adaptixc2.endpoint == "https://127.0.0.1:4321/endpoint"
-    assert enabled.adaptixc2.verify_tls is False
+    assert enabled.callback.type == "adaptixc2"
+    assert enabled.callback.timeout_s == 20
+    assert enabled.callback.poll_interval_s == 0.5
+    assert enabled.callback.options["endpoint"] == "https://127.0.0.1:4321/endpoint"
+
+    legacy = parse_functionality_check({
+        "enabled": True,
+        "adaptixc2": {"endpoint": "https://127.0.0.1:4321/endpoint"},
+    })
+    assert legacy.callback.type == "adaptixc2"
+    assert legacy.callback.options["endpoint"] == "https://127.0.0.1:4321/endpoint"
+
     assert parse_functionality_check({"enabled": False}) is None
     execution_only = parse_functionality_check(True)
     assert execution_only is not None
     assert execution_only.require_callback is False
-    with pytest.raises(ValueError, match="adaptixc2"):
+    with pytest.raises(ValueError, match="no callback"):
         parse_functionality_check({"require_callback": True})
 
 
@@ -299,12 +350,19 @@ def test_load_config_parses_functionality_check(tmp_path):
         "functionality_check": {
             "enabled": True,
             "droppath": r"C:\rededr\data",
-            "adaptixc2": {"endpoint": "https://127.0.0.1:4321/endpoint", "password": "secret"},
+            "callback": {
+                "type": "adaptixc2",
+                "timeout_s": 25,
+                "endpoint": "https://127.0.0.1:4321/endpoint",
+                "password": "secret",
+            },
         },
     }))
     cfg = load_config(cfg_file)
     assert cfg.functionality_check is not None
-    assert cfg.functionality_check.adaptixc2.password == "secret"
+    assert cfg.functionality_check.callback.type == "adaptixc2"
+    assert cfg.functionality_check.callback.options["password"] == "secret"
+    assert cfg.functionality_check.callback.timeout_s == 25
     assert cfg.functionality_check.require_callback is True
 
 
@@ -363,7 +421,7 @@ def test_orchestrator_rejects_candidate_when_functionality_fails(tmp_path):
     oracle = _FakeOracle([[A("A")], [A("B")]])
     functionality = _ScriptedFunctionality([
         FunctionalityResult(True, "program executed and AdaptixC2 beacon old checked in",
-                            executed=True, callback=True, agent={"id": "old"}),
+                            executed=True, callback=True, callback_info={"id": "old"}),
         FunctionalityResult(False, "program executed, but no new AdaptixC2 beacon checked in",
                             executed=True, callback=False),
     ])

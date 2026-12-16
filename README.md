@@ -50,19 +50,22 @@ Detection evasions can break the program, so `functionality_check` is an optiona
   "runtime_s": 10,
   "timeout_s": 120,
   "require_callback": true,
-  "adaptixc2": {
+  "callback": {
+    "type": "adaptixc2",
+    "timeout_s": 30,
+    "poll_interval_s": 1,
     "endpoint": "https://127.0.0.1:4321/endpoint",
     "username": "operator1",
     "password": "pass",
     "version": "v1.2",
-    "verify_tls": false,
-    "timeout_s": 30,
-    "poll_interval_s": 1
+    "verify_tls": false
   }
 }
 ```
 
-If `command` is omitted, it is derived from `oracle_command` with `--droppath` and `--runtime` added. For a callback check, `adaptixc2` logs in to the teamserver HTTP endpoint, snapshots `/agent/list` before execution, and polls for a new agent ID (`a_id`) afterwards. Set `"require_callback": false` to only check that the program executed (`status: "ok"` / `executionStarted: true`). Both the baseline and each candidate are checked; a failed baseline fails the experiment, while a failed candidate is rejected. Results are stored in the experiment DB (`functionality_result`) and shown in the history table.
+If `command` is omitted, it is derived from `oracle_command` with `--droppath` and `--runtime` added. For a callback check, the plugin selected by `callback.type` snapshots the active callbacks before execution and polls for a new callback ID afterwards. The built-in `adaptixc2` plugin logs in to the teamserver HTTP endpoint, reads `/agent/list`, and detects a new `a_id`. Set `"require_callback": false` to only check that the program executed (`status: "ok"` / `executionStarted: true`).
+
+Callback plugins live in `mutagen_ice/callbacks/`. To add another C2, create `mutagen_ice/callbacks/<name>.py`, subclass `CallbackIntegration`, decorate it with `@register_callback`, and implement `from_config` plus `list_callbacks` (returning dicts with a unique `id` field, plus any useful summary fields). Modules are discovered automatically; no changes to the functionality check are needed. Both the baseline and each candidate are checked; a failed baseline fails the experiment, while a failed candidate is rejected. Results are stored in the experiment DB (`functionality_result`) and shown in the history table.
 
 After a successful `init` the config is copied to `projects/<project_id>/config.json` (paths made absolute), so you can use the project name instead of the file: `python -m mutagen_ice.cli run SimpleTestApp` · `... history SimpleTestApp`. Any command also still accepts a config file path. `... history <project> --table` prints an overview table of all experiments (baseline detection, detection trigger, hypothesis, implementation, candidate verification); `... run <project> --table` prints the same table after the loop finishes. `... delete SimpleTestApp [-y]` removes the registered config and the work_dir (working copy, db); the original `source_path` is never touched. `... reset SimpleTestApp [-y]` deletes the experiment db, artifacts, worktrees and candidate refs but keeps the imported working copy and registration, so the next `run` starts from a clean slate.
 

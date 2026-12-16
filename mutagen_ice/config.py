@@ -6,17 +6,18 @@ from pathlib import Path
 
 
 @dataclass
-class AdaptixC2Config:
-    """Connection settings for the AdaptixC2 teamserver HTTP API."""
+class CallbackConfig:
+    """Generic C2 callback plugin settings.
 
-    endpoint: str
-    username: str = "operator1"
-    password: str = "pass"
-    version: str = "v1.2"
-    verify_tls: bool = False  # the teamserver uses a self-signed certificate by default
-    request_timeout_s: float = 10.0
-    timeout_s: float = 30.0  # how long to wait for a new beacon after execution
+    ``type`` selects a plugin registered under mutagen_ice/callbacks; the
+    remaining C2-specific fields are passed through in ``options`` and validated
+    by the plugin itself.
+    """
+
+    type: str
+    timeout_s: float = 30.0  # how long to wait for a new callback after execution
     poll_interval_s: float = 1.0
+    options: dict = field(default_factory=dict)
 
 
 @dataclass
@@ -28,8 +29,8 @@ class FunctionalityCheckConfig:
     droppath: str | None = None  # e.g. C:\rededr\data (whitelisted drop directory)
     runtime_s: int | None = None  # override detonate.py --runtime
     timeout_s: int = 120
-    require_callback: bool | None = None  # default: true when adaptixc2 is configured
-    adaptixc2: AdaptixC2Config | None = None
+    require_callback: bool | None = None  # default: true when callback is configured
+    callback: CallbackConfig | None = None
 
 
 @dataclass
@@ -103,13 +104,38 @@ def register_project(config_file: str | Path, cfg: Config) -> Path:
     return dest
 
 
+_FUNCTIONALITY_KEYS = {
+    "enabled", "command", "droppath", "runtime_s", "runtime", "timeout_s",
+    "require_callback", "callback",
+}
+_CALLBACK_COMMON_KEYS = {"type", "timeout_s", "poll_interval_s"}
+
+
+def parse_callback_config(raw) -> CallbackConfig | None:
+    """Parse a generic plugin callback section, e.g. ``{"type": "adaptixc2", ...}``."""
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise ValueError("functionality_check.callback must be an object")
+    cb_type = raw.get("type")
+    if not isinstance(cb_type, str) or not cb_type.strip():
+        raise ValueError("functionality_check.callback.type is required")
+    options = {k: v for k, v in raw.items() if k not in _CALLBACK_COMMON_KEYS}
+    return CallbackConfig(
+        type=cb_type.strip(),
+        timeout_s=float(raw.get("timeout_s", 30.0)),
+        poll_interval_s=float(raw.get("poll_interval_s", 1.0)),
+        options=options,
+    )
+
+
 def parse_functionality_check(raw) -> FunctionalityCheckConfig | None:
     """Parse the optional ``functionality_check`` config section.
 
     Accepted forms: absent/false (disabled), true (execution check only, command
     derived from oracle_command), or an object with ``enabled``, ``command``,
-    ``droppath``, ``runtime_s``, ``timeout_s``, ``require_callback`` and
-    ``adaptixc2`` settings.
+    ``droppath``, ``runtime_s``, ``timeout_s``, ``require_callback`` and a
+    pluggable ``callback`` object (``type`` + C2-specific fields).
     """
     if raw is None or raw is False:
         return None
@@ -120,28 +146,23 @@ def parse_functionality_check(raw) -> FunctionalityCheckConfig | None:
     if not raw.get("enabled", True):
         return None
 
-    adapter_raw = raw.get("adaptixc2")
-    if adapter_raw is None and isinstance(raw.get("callback"), dict):
-        callback = raw["callback"]
-        if callback.get("type") == "adaptixc2":
-            adapter_raw = callback
-    adaptix = None
-    if adapter_raw is not None:
-        if not isinstance(adapter_raw, dict):
-            raise ValueError("functionality_check.adaptixc2 must be an object")
-        endpoint = adapter_raw.get("endpoint")
-        if not endpoint:
-            raise ValueError("functionality_check.adaptixc2.endpoint is required")
-        adaptix = AdaptixC2Config(
-            endpoint=str(endpoint),
-            username=str(adapter_raw.get("username", "operator1")),
-            password=str(adapter_raw.get("password", "pass")),
-            version=str(adapter_raw.get("version", "v1.2")),
-            verify_tls=bool(adapter_raw.get("verify_tls", False)),
-            request_timeout_s=float(adapter_raw.get("request_timeout_s", 10.0)),
-            timeout_s=float(adapter_raw.get("timeout_s", 30.0)),
-            poll_interval_s=float(adapter_raw.get("poll_interval_s", 1.0)),
-        )
+    callback_raw = raw.get("callback")
+    if callback_raw is None:
+        # Backwards-compatible shorthand: a single top-level plugin dict,
+        # e.g. {"adaptixc2": {"endpoint": ...}}.
+        plugin_dicts = {
+            k: v for k, v in raw.items()
+            if k not in _FUNCTIONALITY_KEYS and isinstance(v, dict)
+        }
+        if len(plugin_dicts) == 1:
+            cb_type, options = next(iter(plugin_dicts.items()))
+            callback_raw = {"type": cb_type, **options}
+        elif plugin_dicts:
+            raise ValueError(
+                "functionality_check has multiple callback blocks; use a single "
+                "functionality_check.callback object with a 'type' field"
+            )
+    callback = parse_callback_config(callback_raw)
 
     command = raw.get("command")
     if command is not None:
@@ -156,11 +177,11 @@ def parse_functionality_check(raw) -> FunctionalityCheckConfig | None:
 
     require = raw.get("require_callback")
     if require is None:
-        require = adaptix is not None
+        require = callback is not None
     require = bool(require)
-    if require and adaptix is None:
+    if require and callback is None:
         raise ValueError(
-            "functionality_check.require_callback is true but functionality_check.adaptixc2 is not configured"
+            "functionality_check.require_callback is true but no callback is configured"
         )
     return FunctionalityCheckConfig(
         enabled=True,
@@ -169,7 +190,7 @@ def parse_functionality_check(raw) -> FunctionalityCheckConfig | None:
         runtime_s=runtime_s,
         timeout_s=int(raw.get("timeout_s", 120)),
         require_callback=require,
-        adaptixc2=adaptix,
+        callback=callback,
     )
 
 

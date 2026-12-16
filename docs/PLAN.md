@@ -16,7 +16,7 @@ system working. Add tests in `tests/test_phase1.py` (or `test_phaseN.py`) with a
 
 ### 2.1 Structured, falsifiable hypothesis schema
 - Define a `Hypothesis` dataclass/JSON schema in a new `mutagen_ice/hypothesis.py`: `detection_trigger`, `evidence[]`,
-  `why_slow`, `proposed_change`, `expected_effect{runtime,memory,...}` (with numeric `expected_runtime_gain_pct`),
+  `why_detected`, `proposed_change`, `expected_effect{runtime,memory,...}` (with numeric `expected_runtime_gain_pct`),
   `confidence`, `risks[]`, `falsification` (measurable "proves wrong" criterion), `no_optimization`/`reason`.
 - Replace `REQUIRED_HYPOTHESIS_KEYS` in `orchestrator.py` with `validate_hypothesis()`; on invalid output re-prompt the
   analyst once (feed validation errors back) before failing the experiment.
@@ -41,7 +41,7 @@ system working. Add tests in `tests/test_phase1.py` (or `test_phaseN.py`) with a
   `OPENCODE_CONFIG_CONTENT` / `OPENCODE_CONFIG_DIR` (already used for agents).
 - Add a separate read-only `researcher` agent (`agents/researcher.md`) invoked only when the analyst returns
   `needs_context: ["<question>", ...]` (e.g. 3rd-party library behaviour). Researcher output is stored as an
-  artifact and fed back to a second analyst pass. Mark as information only, never evidence of performance.
+  artifact and fed back to a second analyst pass. Mark as information only, never evidence of detection.
 - Done: with no MCP configured nothing changes; with it, researcher notes appear in the analyst context.
 
 ### 2.5 Independent reviewer agent

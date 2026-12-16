@@ -25,7 +25,7 @@ Reply with ONE JSON object and nothing after it:
 {
   "detection_trigger": "what exactly triggers detection",
   "evidence": ["facts from the detonation result supporting this"],
-  "why_slow": "why the current code is detected",
+  "why_detected": "why the current code is detected",
   "hypothesis": "one single evasion hypothesis",
   "proposed_change": "specific change to make",
   "expected_effect": {"detections": "decrease"},

@@ -322,7 +322,7 @@ def _render_hypothesis(hypothesis: Any) -> list[str]:
         "detection_trigger",
         "hypothesis",
         "evidence",
-        "why_slow",
+        "why_detected",
         "proposed_change",
         "expected_effect",
         "confidence",

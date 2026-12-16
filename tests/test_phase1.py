@@ -493,3 +493,69 @@ def test_loop_accepts_then_rejects(tmp_path, caplog):
     assert "REJECTED: same alerts as baseline" in caplog.text
     assert "no optimization proposed: done" in caplog.text
     db.close()
+
+
+def test_checkout_worktree_reuses_path_and_preserves_ignored_cache(tmp_path):
+    repo = make_repo(tmp_path)
+    (repo / ".gitignore").write_text("objects/\n")
+    git(repo, "add", "-A")
+    git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "ignore")
+    g = GitManager(repo, tmp_path / "work" / "worktrees")
+    start = g.resolve("HEAD")
+
+    wt = g.checkout_worktree("build", start)
+    (wt / "objects").mkdir()
+    (wt / "objects" / "a.o").write_text("cached")
+    (wt / "x.txt").write_text("dirty")  # untracked change from an experiment
+
+    # Re-checkout at the same commit: same path, tracked files restored, ignored cache kept.
+    wt2 = g.checkout_worktree("build", start)
+    assert wt2 == wt
+    assert (wt / "x.txt").read_text() == "orig"
+    assert (wt / "objects" / "a.o").read_text() == "cached"
+    assert not g.has_changes(wt)
+
+
+def test_checkout_worktree_moves_to_new_commit_and_keeps_cache(tmp_path):
+    repo = make_repo(tmp_path)
+    (repo / ".gitignore").write_text("objects/\n")
+    git(repo, "add", "-A")
+    git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "ignore")
+    g = GitManager(repo, tmp_path / "work" / "worktrees")
+    start = g.resolve("HEAD")
+
+    wt = g.checkout_worktree("build", start)
+    (wt / "objects").mkdir()
+    (wt / "objects" / "a.o").write_text("cached")
+
+    (repo / "x.txt").write_text("v2")
+    git(repo, "add", "-A")
+    git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "v2")
+    v2 = g.resolve("HEAD")
+
+    g.checkout_worktree("build", v2)
+    assert (wt / "x.txt").read_text() == "v2"
+    assert (wt / "objects" / "a.o").read_text() == "cached"
+
+
+def test_prepare_repo_no_copy_mode_leaves_existing_repo_clean(tmp_path):
+    repo = make_repo(tmp_path)
+    cfg = Config(project_id="p", repo_path=repo, work_dir=tmp_path / "work", oracle_command=[])
+    checks = setup_mod.prepare_repo(cfg, GitManager(repo, cfg.worktrees_dir))
+    assert all(c.ok for c in checks), [(c.name, c.detail) for c in checks]
+    assert not (repo / ".gitignore").exists()  # existing repo tree is not modified
+    assert not (tmp_path / "work" / "repo").exists()  # nothing copied
+
+
+def test_loop_reuses_single_worktree_across_experiments(tmp_path):
+    repo = make_repo(tmp_path)
+    cfg = Config(
+        project_id="p", repo_path=repo, work_dir=tmp_path / "work", oracle_command=[], max_iterations=3
+    )
+    db = Database(cfg.db_path)
+    g = GitManager(repo, cfg.worktrees_dir)
+    orch = Orchestrator(cfg, db, g, FakeOracle([[A("A")], [A("B")], [A("B")]]), FakeAgent())
+    orch.run()
+    # Only the persistent "build" worktree exists; no per-experiment worktrees left behind.
+    assert [p.name for p in cfg.worktrees_dir.iterdir()] == ["build"]
+    db.close()

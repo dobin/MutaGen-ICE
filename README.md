@@ -19,7 +19,7 @@ Then initialize the project with:
 python -m mutagen_ice.cli init config.json
 ```
 
-This copies your sources into a working copy under `<work_dir>/repo`, initializes git if needed, and builds a clean worktree to verify that the executable and tests are produced. Once initialization succeeds, start the optimization loop:
+This copies your sources into a working copy under `<work_dir>/repo`, initializes git if needed, and builds the persistent worktree to verify that the executable and tests are produced (and to warm the build cache). Once initialization succeeds, start the optimization loop:
 
 ```
 python -m mutagen_ice.cli run config.json
@@ -41,6 +41,10 @@ When an alert title is a Defender threat name (e.g. `Backdoor:Win64/AdaptixC2.MK
 
 After a successful `init` the config is copied to `projects/<project_id>/config.json` (paths made absolute), so you can use the project name instead of the file: `python -m mutagen_ice.cli run SimpleTestApp` · `... history SimpleTestApp`. Any command also still accepts a config file path. `... history <project> --table` prints an overview table of all experiments (baseline detection, detection trigger, hypothesis, implementation, candidate verification); `... run <project> --table` prints the same table after the loop finishes. `... delete SimpleTestApp [-y]` removes the registered config and the work_dir (working copy, db); the original `source_path` is never touched. `... reset SimpleTestApp [-y]` deletes the experiment db, artifacts, worktrees and candidate refs but keeps the imported working copy and registration, so the next `run` starts from a clean slate.
 
-State lives in `<work_dir>`: `experiments.db` (projects, experiments, oracle_runs), `artifacts/` (oracle raw output, hypotheses, patches), `worktrees/` (temporary). Each candidate commit is kept under `refs/mutagen/experiment-NNNN` in the target repo; the original working tree is never modified. The best-known commit only advances on accepted experiments.
+State lives in `<work_dir>`: `experiments.db` (projects, experiments, oracle_runs), `artifacts/` (oracle raw output, hypotheses, patches), `worktrees/build` (one persistent worktree reused across experiments). Each candidate commit is kept under `refs/mutagen/experiment-NNNN` in the target repo; the original working tree is never modified. The best-known commit only advances on accepted experiments.
+
+The persistent worktree is reset to the target commit between experiments (`git reset --hard` + `git clean -fd`), which leaves gitignored build artifacts (object caches, `dist/`) in place. Unchanged files keep their mtime, so incremental builds only recompile what actually changed — a full rebuild happens once, then each experiment is fast.
+
+To work directly on an existing git repository without copying it, omit `source_path` and point `repo_path` at that repository. The working tree must be clean (commit or discard changes first); `init` never modifies it.
 
 Tests: `python -m pytest tests`

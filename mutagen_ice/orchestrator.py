@@ -154,48 +154,47 @@ class Orchestrator:
         exp_dir.mkdir(parents=True, exist_ok=True)
 
         # 1. Exploration (reuse accepted verification run as the new baseline)
-        base_wt = self.git.create_worktree(f"base-{exp_id:04d}", best)
-        try:
-            if baseline is None:
-                build, tests = self._build_and_test(base_wt)
-                if not (build.ok and tests.ok):
-                    raise RuntimeError(
-                        f"baseline build/test failed for {best[:10]}:\n"
-                        f"{build.output or tests.output}"
-                    )
-                log.info("oracle: exploring baseline %s ...", best[:10])
-                baseline = self.oracle.run(best, base_wt, "exploration")
-                db.record_oracle_run(
-                    exp_id, best, "exploration", baseline.metrics,
-                    environment=baseline.environment, artifact_location=baseline.raw_path,
+        # A single persistent worktree is reused across experiments so ignored
+        # build artifacts (object caches) survive between iterations.
+        base_wt = self.git.checkout_worktree("build", best)
+        if baseline is None:
+            build, tests = self._build_and_test(base_wt)
+            if not (build.ok and tests.ok):
+                raise RuntimeError(
+                    f"baseline build/test failed for {best[:10]}:\n"
+                    f"{build.output or tests.output}"
                 )
-            db.update_experiment(exp_id, state="BASELINE_MEASURED", exploration_result=baseline.metrics)
-            log.info("baseline detection:\n%s", describe_result(baseline))
-            if baseline.undetected:
-                reason = "baseline is undetected: no alerts, goal already achieved"
-                log.info("oracle: baseline undetected - goal already achieved; skipping analysis")
-                db.update_experiment(
-                    exp_id, state="DONE", decision="goal_achieved", decision_reason=reason
-                )
-                return None, baseline
-
-            # 2. Analysis
-            context = {
-                "baseline_commit": best,
-                "profile": baseline.metrics,
-                "previous_experiments": db.history(cfg.project_id),
-            }
-            ctx_file = exp_dir / "analysis_context.json"
-            ctx_file.write_text(json.dumps(context, indent=2), encoding="utf-8")
-            log.info("analyst: analysing baseline (%d previous experiment(s)) ...", len(context["previous_experiments"]))
-            hypothesis = self.agent.run_json(
-                base_wt, cfg.analyst_agent,
-                "Analyse the attached profile and previous experiments. Reply with ONE JSON object "
-                "following your agent instructions. Set \"no_optimization\": true if nothing is justified.",
-                ctx_file,
+            log.info("oracle: exploring baseline %s ...", best[:10])
+            baseline = self.oracle.run(best, base_wt, "exploration")
+            db.record_oracle_run(
+                exp_id, best, "exploration", baseline.metrics,
+                environment=baseline.environment, artifact_location=baseline.raw_path,
             )
-        finally:
-            self.git.remove_worktree(base_wt)
+        db.update_experiment(exp_id, state="BASELINE_MEASURED", exploration_result=baseline.metrics)
+        log.info("baseline detection:\n%s", describe_result(baseline))
+        if baseline.undetected:
+            reason = "baseline is undetected: no alerts, goal already achieved"
+            log.info("oracle: baseline undetected - goal already achieved; skipping analysis")
+            db.update_experiment(
+                exp_id, state="DONE", decision="goal_achieved", decision_reason=reason
+            )
+            return None, baseline
+
+        # 2. Analysis
+        context = {
+            "baseline_commit": best,
+            "profile": baseline.metrics,
+            "previous_experiments": db.history(cfg.project_id),
+        }
+        ctx_file = exp_dir / "analysis_context.json"
+        ctx_file.write_text(json.dumps(context, indent=2), encoding="utf-8")
+        log.info("analyst: analysing baseline (%d previous experiment(s)) ...", len(context["previous_experiments"]))
+        hypothesis = self.agent.run_json(
+            base_wt, cfg.analyst_agent,
+            "Analyse the attached profile and previous experiments. Reply with ONE JSON object "
+            "following your agent instructions. Set \"no_optimization\": true if nothing is justified.",
+            ctx_file,
+        )
 
         (exp_dir / "hypothesis.json").write_text(json.dumps(hypothesis, indent=2), encoding="utf-8")
         db.update_experiment(exp_id, state="HYPOTHESIS_CREATED", hypothesis=hypothesis)
@@ -218,48 +217,45 @@ class Orchestrator:
                 continue
             log.info("  %s: %s", key.replace("_", " "), _short(value, 800))
 
-        # 3. Implementation in an isolated worktree
-        cand_wt = self.git.create_worktree(f"cand-{exp_id:04d}", best)
-        try:
-            impl_ctx = exp_dir / "implementation_context.json"
-            impl_ctx.write_text(
-                json.dumps({"hypothesis": hypothesis, "profile": baseline.metrics}, indent=2), encoding="utf-8"
+        # 3. Implementation in the same persistent worktree (clean checkout at best)
+        cand_wt = self.git.checkout_worktree("build", best)
+        impl_ctx = exp_dir / "implementation_context.json"
+        impl_ctx.write_text(
+            json.dumps({"hypothesis": hypothesis, "profile": baseline.metrics}, indent=2), encoding="utf-8"
+        )
+        log.info("implementer: applying hypothesis ...")
+        summary = self.agent.run(
+            cand_wt, cfg.implementer_agent,
+            "Implement exactly the attached hypothesis and nothing else. Keep the change minimal, "
+            "then summarise what you changed.",
+            impl_ctx,
+        )
+        db.update_experiment(exp_id, state="IMPLEMENTED", implementation=summary)
+        log.info("implementer: %s", _short(summary, 1500))
+        if not self.git.has_changes(cand_wt):
+            raise RuntimeError("implementer made no changes")
+
+        # 4. Build and test
+        build, tests = self._build_and_test(cand_wt)
+        db.update_experiment(exp_id, state="BUILD_AND_TEST")
+
+        candidate_commit = self.git.commit_all(cand_wt, f"mutagen-ice experiment {exp_id}: {hypothesis['hypothesis'][:60]}")
+        self.git.tag(f"experiment-{exp_id:04d}", candidate_commit)
+        patch = exp_dir / "candidate.patch"
+        patch.write_text(self.git.diff(best, candidate_commit), encoding="utf-8")
+        db.update_experiment(exp_id, candidate_commit=candidate_commit, patch_reference=str(patch))
+
+        # 5. Verification on the oracle (only if build+tests passed)
+        candidate: OracleResult | None = None
+        if build.ok and tests.ok:
+            log.info("oracle: verifying candidate %s ...", candidate_commit[:10])
+            candidate = self.oracle.run(candidate_commit, cand_wt, "verification")
+            db.record_oracle_run(
+                exp_id, candidate_commit, "verification", candidate.metrics,
+                environment=candidate.environment, artifact_location=candidate.raw_path,
             )
-            log.info("implementer: applying hypothesis ...")
-            summary = self.agent.run(
-                cand_wt, cfg.implementer_agent,
-                "Implement exactly the attached hypothesis and nothing else. Keep the change minimal, "
-                "then summarise what you changed.",
-                impl_ctx,
-            )
-            db.update_experiment(exp_id, state="IMPLEMENTED", implementation=summary)
-            log.info("implementer: %s", _short(summary, 1500))
-            if not self.git.has_changes(cand_wt):
-                raise RuntimeError("implementer made no changes")
-
-            # 4. Build and test
-            build, tests = self._build_and_test(cand_wt)
-            db.update_experiment(exp_id, state="BUILD_AND_TEST")
-
-            candidate_commit = self.git.commit_all(cand_wt, f"mutagen-ice experiment {exp_id}: {hypothesis['hypothesis'][:60]}")
-            self.git.tag(f"experiment-{exp_id:04d}", candidate_commit)
-            patch = exp_dir / "candidate.patch"
-            patch.write_text(self.git.diff(best, candidate_commit), encoding="utf-8")
-            db.update_experiment(exp_id, candidate_commit=candidate_commit, patch_reference=str(patch))
-
-            # 5. Verification on the oracle (only if build+tests passed)
-            candidate: OracleResult | None = None
-            if build.ok and tests.ok:
-                log.info("oracle: verifying candidate %s ...", candidate_commit[:10])
-                candidate = self.oracle.run(candidate_commit, cand_wt, "verification")
-                db.record_oracle_run(
-                    exp_id, candidate_commit, "verification", candidate.metrics,
-                    environment=candidate.environment, artifact_location=candidate.raw_path,
-                )
-                db.update_experiment(exp_id, state="CANDIDATE_MEASURED")
-                log.info("candidate detection:\n%s", describe_result(candidate))
-        finally:
-            self.git.remove_worktree(cand_wt)
+            db.update_experiment(exp_id, state="CANDIDATE_MEASURED")
+            log.info("candidate detection:\n%s", describe_result(candidate))
 
         # 6. Decision (deterministic)
         ev = evaluate(baseline, candidate, build.ok, tests.ok)

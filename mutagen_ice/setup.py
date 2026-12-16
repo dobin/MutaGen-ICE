@@ -128,12 +128,14 @@ def prepare_repo(cfg: Config, git: GitManager) -> list[Check]:
     if not (repo / ".git").exists():
         git._git("init", "-q")
         checks.append(Check("git init", True, str(repo)))
-    gi = repo / ".gitignore"
-    if not gi.exists():
-        gi.write_text("\n".join(_gitignore_entries(cfg)) + "\n", encoding="utf-8")
     try:
         head = git.resolve(cfg.base_ref)
     except Exception:
+        # Only add a .gitignore when creating the initial import; an existing
+        # repo (no-copy mode) must stay clean, so never modify its tree.
+        gi = repo / ".gitignore"
+        if not gi.exists():
+            gi.write_text("\n".join(_gitignore_entries(cfg)) + "\n", encoding="utf-8")
         git._git("add", "-A")
         git._git(
             "-c", "user.name=mutagen-ice", "-c", "user.email=mutagen-ice@localhost",
@@ -158,16 +160,15 @@ def init_and_test(cfg: Config, git: GitManager, run_step) -> list[Check]:
     if not cfg.exe_path:
         checks.append(Check("exe_path", False, "exe_path is not set in config"))
 
-    wt = git.create_worktree("init-check", git.resolve(cfg.base_ref))
-    try:
-        build = run_step(cfg.build_command, wt, cfg.step_timeout_s, msvc=cfg.msvc)
-        checks.append(Check("build", build.ok, "" if build.ok else build.output))
-        if build.ok and cfg.exe_path:
-            exe = wt / cfg.exe_path
-            checks.append(Check("exe", exe.is_file(), str(exe) if exe.is_file() else f"not produced: {cfg.exe_path}"))
-        if build.ok and cfg.test_command:
-            t = run_step(cfg.test_command, wt, cfg.step_timeout_s, msvc=cfg.msvc)
-            checks.append(Check("tests", t.ok, "" if t.ok else t.output))
-    finally:
-        git.remove_worktree(wt)
+    # Use the same persistent worktree the loop uses, so the build cache
+    # (ignored object files) is warm for the first experiment.
+    wt = git.checkout_worktree("build", git.resolve(cfg.base_ref))
+    build = run_step(cfg.build_command, wt, cfg.step_timeout_s, msvc=cfg.msvc)
+    checks.append(Check("build", build.ok, "" if build.ok else build.output))
+    if build.ok and cfg.exe_path:
+        exe = wt / cfg.exe_path
+        checks.append(Check("exe", exe.is_file(), str(exe) if exe.is_file() else f"not produced: {cfg.exe_path}"))
+    if build.ok and cfg.test_command:
+        t = run_step(cfg.test_command, wt, cfg.step_timeout_s, msvc=cfg.msvc)
+        checks.append(Check("tests", t.ok, "" if t.ok else t.output))
     return checks

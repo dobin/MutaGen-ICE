@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -32,6 +33,28 @@ class GitManager:
         if path.exists():
             self.remove_worktree(path)
         self._git("worktree", "add", "--detach", str(path), base_commit)
+        return path
+
+    def checkout_worktree(self, name: str, base_commit: str) -> Path:
+        """Create or reuse a persistent worktree checked out at base_commit.
+
+        Reusing the same worktree keeps ignored build artifacts (object caches)
+        between experiments: `git reset --hard` restores tracked files and
+        `git clean -fd` removes untracked files, but both leave ignored files
+        alone. Unchanged files keep their mtime, so incremental builds only
+        recompile what actually changed.
+        """
+        self.worktrees_dir.mkdir(parents=True, exist_ok=True)
+        path = self.worktrees_dir / name
+        if (path / ".git").exists():
+            self._git("reset", "--hard", base_commit, cwd=path)
+            self._git("clean", "-fd", cwd=path)
+        else:
+            if path.exists():
+                self.remove_worktree(path)
+                if path.exists():
+                    shutil.rmtree(path)
+            self._git("worktree", "add", "--detach", str(path), base_commit)
         return path
 
     def remove_worktree(self, path: Path) -> None:

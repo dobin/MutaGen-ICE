@@ -52,7 +52,7 @@ Each pass through the loop is one **experiment**, recorded in the database.
 
 ### Stage 1 — Exploration (baseline)
 
-The current best commit is checked out into a fresh git worktree, built, and tested.
+The current best commit is checked out into the persistent `build` worktree, built, and tested.
 The oracle then *detonates* it and returns structured JSON: `status`, `detected`,
 `alerts[]`, detection stage/evidence. This is the baseline.
 
@@ -88,7 +88,7 @@ cleanly. A hypothesis missing required fields fails the experiment.
 
 ### Stage 3 — Implementation (implementer agent)
 
-A second worktree is created from the same best commit. The implementer agent
+The same persistent worktree is reset to the best commit. The implementer agent
 (write-enabled) is told to implement *exactly* the hypothesis and nothing else. It
 must not commit — the orchestrator does that. If it makes no changes, the experiment
 fails.
@@ -127,9 +127,11 @@ the best commit is unchanged and the loop tries a new hypothesis from the same b
   (`oracle_command`) run with `{workdir}`, `{commit}`, `{run_type}`, `{exe}`
   substituted. It must print one JSON object in DetonatorAgent's format. The AI's
   reasoning is never evidence of success.
-- **Git isolates everything.** All work happens in worktrees under
-  `<work_dir>/worktrees`. The original working tree is never modified; candidate
-  commits survive as `refs/mutagen/*` refs.
+- **Git isolates everything.** All work happens in the persistent worktree
+  `<work_dir>/worktrees/build`, reset to the target commit between experiments.
+  The original working tree is never modified; candidate commits survive as
+  `refs/mutagen/*` refs. Reusing one worktree keeps gitignored build artifacts
+  (object caches) between experiments, so builds are incremental.
 - **The database is the memory.** Every experiment, hypothesis, oracle run and
   decision is stored in `<work_dir>/experiments.db`, and fed back to the analyst as
   context on the next iteration.
@@ -139,7 +141,7 @@ the best commit is unchanged and the loop tries a new hypothesis from the same b
 ```
 <work_dir>/
   repo/                 working copy (from source_path)
-  experiments.db        projects, experiments, oracle_runs
+  experimentbuild/      persistent worktree, reused across experiments
   artifacts/            oracle raw output, hypotheses, patches, agent logs
   worktrees/            temporary checkouts (base-*, cand-*)
   threat_intel_cache.json
@@ -149,13 +151,15 @@ the best commit is unchanged and the loop tries a new hypothesis from the same b
 
 `config.json` (see `config.example.json`) points at the project and the harness:
 
-- `source_path` / `repo_path` — original project and working copy.
+- `source_path` / `repo_path` — original project and working copy. Omit
+  `source_path` to work directly on an existing git repo at `repo_path` (no copy).
 - `build_command`, `test_command`, `exe_path` — how to build and verify.
 - `oracle_command` — the detonation harness (the source of truth).
 - `max_iterations`, `base_ref`, agent names, `threat_intel`, timeouts.
 
-`init` copies the sources, initializes git, and verifies that a pristine worktree
-builds and produces the executable. `run` then starts the loop.
+`init` copies the sources, initializes git, and verifies that the persistent
+worktree builds and produces the executable (warming the build cache). `run` then
+starts the loop.
 
 ## Design principles
 

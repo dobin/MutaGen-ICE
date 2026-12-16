@@ -6,7 +6,7 @@ dropped into a whitelisted directory (e.g. ``C:\\rededr\\data``) so the AV does
 not block it before launch. A run passes when the program executed and, when a
 callback integration is configured, a new callback/session was observed.
 
-C2-specific integrations live in ``mutagen_ice.callbacks``.
+C2-specific integrations live in ``plugin/<name>/callback.py``.
 """
 
 from __future__ import annotations

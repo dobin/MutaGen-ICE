@@ -1,0 +1,57 @@
+{
+  "project_id": "adaptixc2_verify",
+
+  "source_path": "/home/dobin/repos/AdaptixC2",
+  "repo_path": "/home/dobin/repos/Mutagen-ICE/.mutagen/repo",
+  "work_dir": "/home/dobin/repos/Mutagen-ICE/.mutagen",
+
+  "build_command": [
+    "/home/dobin/repos/Mutagen-ICE/plugin/adaptixc2/agent_compile.py", "--root", ".", "rebuild",
+    "--protocol", "http",
+    "--connect", "192.168.88.13:8080",
+    "--encrypt-key", "42a6d75ed18d2a7b72ad344952871db9",
+    "--listener-watermark", "6227985d",
+    "--out", "dist/extenders/beacon_agent/agent.exe"
+  ],
+  "exe_path": "dist/extenders/beacon_agent/agent.exe",
+
+  "oracle_command": [
+    "python3", "/home/dobin/repos/detonate.py",
+    "--file", "{exe}",
+    "--server", "http://windev.lan:8080",
+    "--json"
+  ],
+
+  "functionality_check": {
+    "enabled": true,
+    "droppath": "C:\\rededr\\data",
+    "runtime_s": 10,
+    "timeout_s": 120,
+    "require_callback": true,
+    "callback": {
+      "type": "adaptixc2",
+      "timeout_s": 30,
+      "poll_interval_s": 1,
+      "endpoint": "https://127.0.0.1:4321/endpoint",
+      "username": "operator1",
+      "password": "pass",
+      "version": "v1.2",
+      "verify_tls": false
+    }
+  },
+
+  "base_ref": "HEAD",
+  "max_iterations": 5,
+  "analyst_agent": "analyst",
+  "implementer_agent": "implementer",
+
+  "copy_exclude": [
+    ".git", ".vs", "x64", "Debug", "Release", "*.user",
+    "AdaptixClient", "dist", ".cache",
+    "objects_http", "objects_smb", "objects_tcp", "objects_dns",
+    "*.log"
+  ],
+
+  "threat_intel": true,
+  "threat_intel_url": "https://defendersearch.r00ted.ch/api/threat"
+}

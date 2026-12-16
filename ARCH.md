@@ -24,7 +24,7 @@ own work.
 | Orchestrator | `orchestrator.py` | The state machine. Owns the loop and every transition. |
 | Oracle client | `oracle.py` | Runs the external detonation harness, parses its JSON. |
 | Functionality check | `functionality.py` | Optional re-execution in a whitelisted drop path. |
-| C2 callback plugins | `callbacks/` | Pluggable callback detection (`adaptixc2`, ...) via `CallbackIntegration`. |
+| C2 plugins | `plugin/<name>/` | Per-C2 callback detection (`callback.py`), config and build tools (`adaptixc2`, ...). |
 | Evaluation | `evaluation.py` | Deterministic accept/reject decision. |
 | Git manager | `gitmgr.py` | Worktrees, commits, candidate refs. Never touches the original tree. |
 | OpenCode driver | `opencode.py` | Runs the analyst/implementer agents non-interactively. |
@@ -106,7 +106,7 @@ whitelisted drop path (`--droppath`, e.g. `C:\rededr\data`) so it can run withou
 being blocked at write time. The check passes when the program executed and, if
 a callback plugin is configured, a new callback/session ID appears. C2-specific
 logic (such as AdaptixC2's `/login` + `/agent/list` polling) lives in
-`mutagen_ice/callbacks/` behind the `CallbackIntegration` interface. A failed
+`plugin/<name>/callback.py` behind the `CallbackIntegration` interface. A failed
 functionality check rejects the candidate without running the detection oracle.
 If the baseline is still detected in the whitelisted path, the run aborts and
 tells the user to check the AV exclusion; other baseline failures fail the

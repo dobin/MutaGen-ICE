@@ -9,7 +9,7 @@ from pathlib import Path
 class CallbackConfig:
     """Generic C2 callback plugin settings.
 
-    ``type`` selects a plugin registered under mutagen_ice/callbacks; the
+    ``type`` selects a plugin registered from ``plugin/<name>/callback.py``; the
     remaining C2-specific fields are passed through in ``options`` and validated
     by the plugin itself.
     """

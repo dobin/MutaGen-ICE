@@ -3,7 +3,7 @@
 A callback plugin observes a C2 server and reports active sessions. The
 functionality check snapshots the existing IDs before execution and polls for a
 new one after execution. C2-specific details (API endpoints, auth, response
-parsing) live in the plugin modules next to this file.
+parsing) live in ``plugin/<name>/callback.py``.
 """
 
 from __future__ import annotations

@@ -12,11 +12,11 @@ import urllib.request
 from dataclasses import dataclass
 from typing import Any, TYPE_CHECKING
 
-from . import register_callback
-from .base import CallbackError, CallbackIntegration
+from mutagen_ice.callbacks import register_callback
+from mutagen_ice.callbacks.base import CallbackError, CallbackIntegration
 
 if TYPE_CHECKING:  # pragma: no cover
-    from ..config import CallbackConfig
+    from mutagen_ice.config import CallbackConfig
 
 
 @dataclass

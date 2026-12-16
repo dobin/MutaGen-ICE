@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from mutagen_ice.callbacks import CallbackError, available_callbacks, create_callback
-from mutagen_ice.callbacks.adaptixc2 import AdaptixC2Integration
+from plugin.adaptixc2.callback import AdaptixC2Integration
 from mutagen_ice.config import (
     CallbackConfig,
     Config,
@@ -90,7 +90,7 @@ def test_adaptix_client_login_and_list_agents(monkeypatch):
             {"a_id": "beef", "a_computer": "vm", "a_session_key": "c2VjcmV0"},
         ])
 
-    monkeypatch.setattr("mutagen_ice.callbacks.adaptixc2.urllib.request.urlopen", fake_urlopen)
+    monkeypatch.setattr("plugin.adaptixc2.callback.urllib.request.urlopen", fake_urlopen)
     client = _adaptix_client(password="pass")
     agents = client.list_callbacks()
     assert [a["id"] for a in agents] == ["beef"]
@@ -109,7 +109,7 @@ def test_adaptix_client_handles_null_agent_list(monkeypatch):
             return _FakeResponse({"access_token": "tok"})
         return _FakeResponse(None)
 
-    monkeypatch.setattr("mutagen_ice.callbacks.adaptixc2.urllib.request.urlopen", fake_urlopen)
+    monkeypatch.setattr("plugin.adaptixc2.callback.urllib.request.urlopen", fake_urlopen)
     assert _adaptix_client().list_callbacks() == []
 
 
@@ -123,7 +123,7 @@ def test_adaptix_client_detects_new_agent_and_omits_session_key(monkeypatch):
     def fake_urlopen(request, timeout=None, context=None):
         return _FakeResponse(responses.pop(0))
 
-    monkeypatch.setattr("mutagen_ice.callbacks.adaptixc2.urllib.request.urlopen", fake_urlopen)
+    monkeypatch.setattr("plugin.adaptixc2.callback.urllib.request.urlopen", fake_urlopen)
     client = AdaptixC2Integration.from_config(CallbackConfig(
         type="adaptixc2",
         timeout_s=1,
@@ -143,7 +143,7 @@ def test_adaptix_client_login_error_is_reported(monkeypatch):
     def fake_urlopen(request, timeout=None, context=None):
         raise OSError("connection refused")
 
-    monkeypatch.setattr("mutagen_ice.callbacks.adaptixc2.urllib.request.urlopen", fake_urlopen)
+    monkeypatch.setattr("plugin.adaptixc2.callback.urllib.request.urlopen", fake_urlopen)
     with pytest.raises(CallbackError, match="connection refused"):
         _adaptix_client().login()
 

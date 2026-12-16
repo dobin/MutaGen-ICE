@@ -5,11 +5,20 @@ import shutil
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Callable
 
 from .config import PROJECTS_DIR, Config
 from .gitmgr import GitManager
 
 IS_WINDOWS = os.name == "nt"
+
+# Progress callback used during `init` so the user sees what is happening
+# while potentially slow steps (copy, build, tests) are running.
+Progress = Callable[[str], None]
+
+
+def _noop(message: str) -> None:
+    pass
 
 
 def resolve_tool(cmd: list[str], msvc: bool = False) -> list[str]:
@@ -107,7 +116,7 @@ def _gitignore_entries(cfg: Config) -> list[str]:
     return [p for p in cfg.copy_exclude if p != ".git"] + [".mutagen/"]
 
 
-def prepare_repo(cfg: Config, git: GitManager) -> list[Check]:
+def prepare_repo(cfg: Config, git: GitManager, progress: Progress = _noop) -> list[Check]:
     """Copy source_path to repo_path (if needed) and make sure it is a git repo with a commit."""
     checks: list[Check] = []
     repo = cfg.repo_path
@@ -115,6 +124,7 @@ def prepare_repo(cfg: Config, git: GitManager) -> list[Check]:
         if not cfg.source_path.is_dir():
             return [Check("source", False, f"source_path not found: {cfg.source_path}")]
         if not repo.exists() or not any(repo.iterdir()):
+            progress(f"copying {cfg.source_path} -> {repo} (this can take a while) ...")
             shutil.copytree(
                 cfg.source_path, repo, dirs_exist_ok=True,
                 ignore=shutil.ignore_patterns(*cfg.copy_exclude),
@@ -126,6 +136,7 @@ def prepare_repo(cfg: Config, git: GitManager) -> list[Check]:
         return [Check("repo", False, f"repo_path not found: {repo}")]
 
     if not (repo / ".git").exists():
+        progress(f"initializing git repository in {repo} ...")
         git._git("init", "-q")
         checks.append(Check("git init", True, str(repo)))
     try:
@@ -133,6 +144,7 @@ def prepare_repo(cfg: Config, git: GitManager) -> list[Check]:
     except Exception:
         # Only add a .gitignore when creating the initial import; an existing
         # repo (no-copy mode) must stay clean, so never modify its tree.
+        progress("creating initial git commit ...")
         gi = repo / ".gitignore"
         if not gi.exists():
             gi.write_text("\n".join(_gitignore_entries(cfg)) + "\n", encoding="utf-8")
@@ -150,9 +162,9 @@ def prepare_repo(cfg: Config, git: GitManager) -> list[Check]:
     return checks
 
 
-def init_and_test(cfg: Config, git: GitManager, run_step) -> list[Check]:
+def init_and_test(cfg: Config, git: GitManager, run_step, progress: Progress = _noop) -> list[Check]:
     """Prepare the repo, then build (and test) a pristine worktree exactly like the loop will."""
-    checks = prepare_repo(cfg, git)
+    checks = prepare_repo(cfg, git, progress)
     if not all(c.ok for c in checks):
         return checks
     if not cfg.build_command:
@@ -162,13 +174,16 @@ def init_and_test(cfg: Config, git: GitManager, run_step) -> list[Check]:
 
     # Use the same persistent worktree the loop uses, so the build cache
     # (ignored object files) is warm for the first experiment.
+    progress(f"preparing build worktree at {cfg.worktrees_dir / 'build'} ...")
     wt = git.checkout_worktree("build", git.resolve(cfg.base_ref))
+    progress(f"running build: {' '.join(cfg.build_command)} ...")
     build = run_step(cfg.build_command, wt, cfg.step_timeout_s, msvc=cfg.msvc)
     checks.append(Check("build", build.ok, "" if build.ok else build.output))
     if build.ok and cfg.exe_path:
         exe = wt / cfg.exe_path
         checks.append(Check("exe", exe.is_file(), str(exe) if exe.is_file() else f"not produced: {cfg.exe_path}"))
     if build.ok and cfg.test_command:
+        progress(f"running tests: {' '.join(cfg.test_command)} ...")
         t = run_step(cfg.test_command, wt, cfg.step_timeout_s, msvc=cfg.msvc)
         checks.append(Check("tests", t.ok, "" if t.ok else t.output))
     return checks

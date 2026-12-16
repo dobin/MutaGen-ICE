@@ -3,3 +3,13 @@
 __pycache__
 projects/
 configs/
+
+# build / packaging artefacts
+*.egg-info/
+build/
+dist/
+
+# tooling
+.venv/
+.pytest_cache/
+uv.lock

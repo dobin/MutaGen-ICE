@@ -69,7 +69,10 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.cmd == "init":
-        checks = init_and_test(cfg, GitManager(cfg.repo_path, cfg.worktrees_dir), run_step)
+        def progress(msg: str) -> None:
+            print(f"[init] {msg}", flush=True)
+
+        checks = init_and_test(cfg, GitManager(cfg.repo_path, cfg.worktrees_dir), run_step, progress)
         for c in checks:
             print(f"[{'OK' if c.ok else 'FAIL'}] {c.name}: {c.detail}")
         ok = all(c.ok for c in checks)

@@ -98,6 +98,10 @@ def _verification_cell(experiment: dict) -> str:
     verification = _load(experiment.get("verification_result"))
     if isinstance(verification, dict):
         lines.append("candidate: " + detection_summary(verification.get("candidate")))
+        functionality = verification.get("functionality")
+        if isinstance(functionality, dict):
+            state = "OK" if functionality.get("ok") else "FAILED"
+            lines.append(f"functionality: {state}: {_one_line(functionality.get('reason', ''))}")
         if verification.get("build_output"):
             lines.append("build failed")
         if verification.get("test_output"):

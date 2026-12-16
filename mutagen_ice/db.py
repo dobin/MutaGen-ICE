@@ -24,6 +24,7 @@ CREATE TABLE IF NOT EXISTS experiments (
     implementation TEXT,
     patch_reference TEXT,
     verification_result TEXT,
+    functionality_result TEXT,
     decision TEXT,
     decision_reason TEXT,
     created_at TEXT DEFAULT CURRENT_TIMESTAMP
@@ -41,7 +42,7 @@ CREATE TABLE IF NOT EXISTS oracle_runs (
 );
 """
 
-_JSON_COLS = {"exploration_result", "hypothesis", "verification_result"}
+_JSON_COLS = {"exploration_result", "hypothesis", "verification_result", "functionality_result"}
 
 
 class Database:
@@ -51,6 +52,13 @@ class Database:
         self.conn = sqlite3.connect(str(path))
         self.conn.row_factory = sqlite3.Row
         self.conn.executescript(SCHEMA)
+        self._migrate()
+
+    def _migrate(self) -> None:
+        columns = {r[1] for r in self.conn.execute("PRAGMA table_info(experiments)")}
+        if "functionality_result" not in columns:
+            self.conn.execute("ALTER TABLE experiments ADD COLUMN functionality_result TEXT")
+            self.conn.commit()
 
     def close(self) -> None:
         self.conn.close()
@@ -104,7 +112,7 @@ class Database:
         """All experiments of a project, oldest first, for reporting."""
         rows = self.conn.execute(
             "SELECT iteration, base_commit, candidate_commit, state, exploration_result, "
-            "hypothesis, implementation, verification_result, decision, decision_reason "
+            "hypothesis, implementation, verification_result, functionality_result, decision, decision_reason "
             "FROM experiments WHERE project_id=? ORDER BY id",
             (project_id,),
         ).fetchall()

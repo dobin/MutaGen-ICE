@@ -19,16 +19,24 @@ def evaluate(
     candidate: OracleResult | None,
     build_passed: bool,
     tests_passed: bool,
+    functionality_ok: bool | None = None,
+    functionality_reason: str = "",
 ) -> Evaluation:
     """Deterministic accept/reject decision. The AI never decides this.
 
-    Success means the candidate either produces no alerts at all, or produces a
-    different set of alerts than the baseline.
+    Success means the candidate still works (when a functionality check is
+    configured) and either produces no alerts at all, or produces a different
+    set of alerts than the baseline.
     """
     if not build_passed:
         return Evaluation(False, "build failed")
     if not tests_passed:
         return Evaluation(False, "tests failed")
+    if functionality_ok is False:
+        reason = "functionality check failed"
+        if functionality_reason:
+            reason += f": {functionality_reason}"
+        return Evaluation(False, reason)
     if candidate is None:
         return Evaluation(False, "no oracle result")
     if not candidate.correctness_passed:

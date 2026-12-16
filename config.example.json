@@ -6,6 +6,22 @@
   "build_command": ["make", "-j8"],
   "test_command": ["make", "test"],
 
+  "functionality_check": {
+    "enabled": false,
+    "droppath": "C:\\rededr\\data",
+    "timeout_s": 120,
+    "require_callback": true,
+    "adaptixc2": {
+      "endpoint": "https://127.0.0.1:4321/endpoint",
+      "username": "operator1",
+      "password": "pass",
+      "version": "v1.2",
+      "verify_tls": false,
+      "timeout_s": 30,
+      "poll_interval_s": 1
+    }
+  },
+
   "work_dir": ".mutagen",
   "base_ref": "HEAD",
   "max_iterations": 5,

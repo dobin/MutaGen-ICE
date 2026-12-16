@@ -10,6 +10,7 @@ from pathlib import Path
 from .config import Config
 from .db import Database
 from .evaluation import evaluate
+from .functionality import FunctionalityResult, FunctionalityVerifier
 from .gitmgr import GitManager
 from .opencode import AgentError, OpenCodeDriver
 from .oracle import Oracle, OracleError, OracleResult
@@ -74,6 +75,13 @@ def describe_result(result: OracleResult) -> str:
     return "\n".join(lines)
 
 
+def describe_functionality(result: FunctionalityResult) -> str:
+    bits = [f"ok={result.ok}", f"executed={result.executed}"]
+    if result.callback is not None:
+        bits.append(f"callback={result.callback}")
+    return f"{', '.join(bits)}: {result.reason}"
+
+
 def _short(value, limit: int = 300) -> str:
     text = value if isinstance(value, str) else json.dumps(value, default=str)
     text = " ".join(text.split())
@@ -86,8 +94,21 @@ class Orchestrator:
     An undetected baseline or candidate ends the run with decision `goal_achieved`.
     Python drives every transition; the AI only analyses and implements."""
 
-    def __init__(self, cfg: Config, db: Database, git: GitManager, oracle: Oracle, agent: OpenCodeDriver):
+    def __init__(
+        self,
+        cfg: Config,
+        db: Database,
+        git: GitManager,
+        oracle: Oracle,
+        agent: OpenCodeDriver,
+        functionality: FunctionalityVerifier | None = None,
+    ):
         self.cfg, self.db, self.git, self.oracle, self.agent = cfg, db, git, oracle, agent
+        if functionality is None and cfg.functionality_check is not None and cfg.functionality_check.enabled:
+            functionality = FunctionalityVerifier(
+                cfg.functionality_check, cfg.oracle_command, cfg.artifacts_dir, cfg.exe_path
+            )
+        self.functionality = functionality
 
     def run(self, max_iterations: int | None = None) -> str:
         cfg = self.cfg
@@ -152,6 +173,7 @@ class Orchestrator:
         cfg, db = self.cfg, self.db
         exp_dir = cfg.artifacts_dir / f"experiment-{exp_id:04d}"
         exp_dir.mkdir(parents=True, exist_ok=True)
+        functionality_record: dict = {}
 
         # 1. Exploration (reuse accepted verification run as the new baseline)
         # A single persistent worktree is reused across experiments so ignored
@@ -164,6 +186,16 @@ class Orchestrator:
                     f"baseline build/test failed for {best[:10]}:\n"
                     f"{build.output or tests.output}"
                 )
+            if self.functionality is not None:
+                log.info("functionality: checking baseline %s ...", best[:10])
+                baseline_func = self.functionality.check(best, base_wt, "exploration")
+                functionality_record["baseline"] = baseline_func.to_dict()
+                db.update_experiment(exp_id, functionality_result=functionality_record)
+                log.info("baseline functionality: %s", describe_functionality(baseline_func))
+                if not baseline_func.ok:
+                    raise RuntimeError(
+                        f"baseline functionality check failed for {best[:10]}: {baseline_func.reason}"
+                    )
             log.info("oracle: exploring baseline %s ...", best[:10])
             baseline = self.oracle.run(best, base_wt, "exploration")
             db.record_oracle_run(
@@ -245,9 +277,16 @@ class Orchestrator:
         patch.write_text(self.git.diff(best, candidate_commit), encoding="utf-8")
         db.update_experiment(exp_id, candidate_commit=candidate_commit, patch_reference=str(patch))
 
-        # 5. Verification on the oracle (only if build+tests passed)
+        # 5. Functionality check, then verification on the oracle (only if build+tests passed)
         candidate: OracleResult | None = None
-        if build.ok and tests.ok:
+        candidate_func: FunctionalityResult | None = None
+        if build.ok and tests.ok and self.functionality is not None:
+            log.info("functionality: checking candidate %s ...", candidate_commit[:10])
+            candidate_func = self.functionality.check(candidate_commit, cand_wt, "verification")
+            functionality_record["candidate"] = candidate_func.to_dict()
+            db.update_experiment(exp_id, functionality_result=functionality_record)
+            log.info("candidate functionality: %s", describe_functionality(candidate_func))
+        if build.ok and tests.ok and (candidate_func is None or candidate_func.ok):
             log.info("oracle: verifying candidate %s ...", candidate_commit[:10])
             candidate = self.oracle.run(candidate_commit, cand_wt, "verification")
             db.record_oracle_run(
@@ -258,13 +297,21 @@ class Orchestrator:
             log.info("candidate detection:\n%s", describe_result(candidate))
 
         # 6. Decision (deterministic)
-        ev = evaluate(baseline, candidate, build.ok, tests.ok)
+        ev = evaluate(
+            baseline,
+            candidate,
+            build.ok,
+            tests.ok,
+            functionality_ok=None if candidate_func is None else candidate_func.ok,
+            functionality_reason="" if candidate_func is None else candidate_func.reason,
+        )
         db.update_experiment(
             exp_id,
             state="ACCEPTED" if ev.accepted else "REJECTED",
             verification_result={
                 "comparison": ev.to_dict(),
                 "candidate": candidate.metrics if candidate else None,
+                "functionality": candidate_func.to_dict() if candidate_func else None,
                 "build_output": None if build.ok else build.output,
                 "test_output": None if tests.ok else tests.output,
             },

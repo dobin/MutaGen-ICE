@@ -1,0 +1,408 @@
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from mutagen_ice.config import (
+    AdaptixC2Config,
+    Config,
+    FunctionalityCheckConfig,
+    load_config,
+    parse_functionality_check,
+)
+from mutagen_ice.db import Database
+from mutagen_ice.evaluation import evaluate
+from mutagen_ice.functionality import (
+    AdaptixC2Client,
+    AdaptixC2Error,
+    FunctionalityError,
+    FunctionalityResult,
+    FunctionalityVerifier,
+    derive_functionality_command,
+)
+from mutagen_ice.gitmgr import GitManager
+from mutagen_ice.oracle import Oracle, OracleResult
+from mutagen_ice.orchestrator import Orchestrator
+
+
+def A(title, severity="High", category="process", source="test"):
+    return {"source": source, "title": title, "severity": severity, "category": category}
+
+
+def D(alerts=(), ok=True):
+    return OracleResult("c", {"alerts": list(alerts), "correctness_passed": ok})
+
+
+def _git(cwd, *args):
+    subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True)
+
+
+def _make_repo(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-q")
+    (repo / "x.txt").write_text("orig")
+    _git(repo, "add", "-A")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
+    return repo
+
+
+class _FakeResponse:
+    def __init__(self, payload):
+        self._body = json.dumps(payload).encode("utf-8")
+
+    def read(self):
+        return self._body
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+def test_adaptix_client_login_and_list_agents(monkeypatch):
+    calls = []
+
+    def fake_urlopen(request, timeout=None, context=None):
+        calls.append((request.method, request.full_url, request.get_header("Authorization")))
+        if request.full_url.endswith("/login"):
+            assert json.loads(request.data.decode())["username"] == "operator1"
+            return _FakeResponse({"access_token": "tok", "refresh_token": "ref"})
+        assert request.full_url.endswith("/agent/list")
+        assert request.get_header("Authorization") == "Bearer tok"
+        return _FakeResponse([
+            {"a_id": "beef", "a_computer": "vm", "a_session_key": "c2VjcmV0"},
+        ])
+
+    monkeypatch.setattr("mutagen_ice.functionality.urllib.request.urlopen", fake_urlopen)
+    client = AdaptixC2Client("https://127.0.0.1:4321/endpoint", password="pass")
+    agents = client.list_agents()
+    assert [a["a_id"] for a in agents] == ["beef"]
+    assert client.snapshot() == {"beef"}
+    assert calls[0][0] == "POST"
+    assert calls[0][1].endswith("/endpoint/login")
+    assert calls[1][0] == "GET"
+    assert calls[1][2] == "Bearer tok"
+
+
+def test_adaptix_client_handles_null_agent_list(monkeypatch):
+    def fake_urlopen(request, timeout=None, context=None):
+        if request.full_url.endswith("/login"):
+            return _FakeResponse({"access_token": "tok"})
+        return _FakeResponse(None)
+
+    monkeypatch.setattr("mutagen_ice.functionality.urllib.request.urlopen", fake_urlopen)
+    assert AdaptixC2Client("https://127.0.0.1:4321/endpoint").list_agents() == []
+
+
+def test_adaptix_client_detects_new_agent_and_omits_session_key(monkeypatch):
+    responses = [
+        {"access_token": "tok"},
+        [{"a_id": "old", "a_computer": "vm"}],
+        [{"a_id": "old"}, {"a_id": "new", "a_computer": "win11", "a_session_key": "c2VjcmV0"}],
+    ]
+
+    def fake_urlopen(request, timeout=None, context=None):
+        return _FakeResponse(responses.pop(0))
+
+    monkeypatch.setattr("mutagen_ice.functionality.urllib.request.urlopen", fake_urlopen)
+    client = AdaptixC2Client("https://127.0.0.1:4321/endpoint", timeout_s=1, poll_interval_s=0.01)
+    before = client.snapshot()
+    agent = client.wait_for_new_agent(before)
+    assert agent is not None
+    assert agent["id"] == "new"
+    assert agent["computer"] == "win11"
+    assert "a_session_key" not in agent
+
+
+def test_adaptix_client_login_error_is_reported(monkeypatch):
+    def fake_urlopen(request, timeout=None, context=None):
+        raise OSError("connection refused")
+
+    monkeypatch.setattr("mutagen_ice.functionality.urllib.request.urlopen", fake_urlopen)
+    with pytest.raises(AdaptixC2Error, match="connection refused"):
+        AdaptixC2Client("https://127.0.0.1:4321/endpoint").login()
+
+
+def test_derive_functionality_command_adds_droppath_and_runtime():
+    base = ["python3", "detonate.py", "--file", "{exe}", "--json"]
+    cmd = derive_functionality_command(base, droppath=r"C:\rededr\data", runtime_s=15)
+    assert cmd == [
+        "python3", "detonate.py", "--file", "{exe}", "--json",
+        "--droppath", r"C:\rededr\data", "--runtime", "15",
+    ]
+    replaced = derive_functionality_command(
+        ["detonate.py", "--droppath", "old", "--runtime=5"], droppath="new", runtime_s=20
+    )
+    assert replaced == ["detonate.py", "--droppath", "new", "--runtime=20"]
+
+
+def test_functionality_execution_only(tmp_path):
+    workdir = tmp_path / "wt"
+    workdir.mkdir()
+    exe = workdir / "app.exe"
+    exe.write_text("x")
+    script = (
+        "import json; print(json.dumps(dict(status='ok', executionStarted=True, "
+        "detected=False, alerts=[], dropPath='C:/rededr/data')))"
+    )
+    cfg = FunctionalityCheckConfig(command=[sys.executable, "-c", script], require_callback=False)
+    verifier = FunctionalityVerifier(cfg, [], tmp_path / "artifacts", exe_path="app.exe")
+    result = verifier.check("deadbeef", workdir, "verification")
+    assert result.ok
+    assert result.executed
+    assert result.callback is None
+    assert "executed successfully" in result.reason
+    assert result.raw_path and Path(result.raw_path).is_file()
+
+
+def test_functionality_blocks_passed_if_not_executed(tmp_path):
+    workdir = tmp_path / "wt"
+    workdir.mkdir()
+    (workdir / "app.exe").write_text("x")
+    script = (
+        "import json; print(json.dumps(dict(status='virus', executionStarted=False, "
+        "detectionStage='write', detectionEvidence='defender_file_alert')))"
+    )
+    cfg = FunctionalityCheckConfig(command=[sys.executable, "-c", script], require_callback=False)
+    verifier = FunctionalityVerifier(cfg, [], tmp_path / "artifacts", exe_path="app.exe")
+    result = verifier.check("deadbeef", workdir, "verification")
+    assert not result.ok
+    assert not result.executed
+    assert "did not execute" in result.reason
+    assert "detectionStage=write" in result.reason
+
+
+class _FakeAdaptix:
+    def __init__(self, new_agent):
+        self.new_agent = new_agent
+        self.snapshots = 0
+
+    def snapshot(self):
+        self.snapshots += 1
+        return {"old"}
+
+    def wait_for_new_agent(self, before_ids, timeout_s=None):
+        assert before_ids == {"old"}
+        return self.new_agent
+
+
+def _exec_ok_script():
+    return (
+        "import json; print(json.dumps(dict(status='ok', executionStarted=True, "
+        "detected=False, alerts=[])))"
+    )
+
+
+def test_functionality_requires_new_beacon(tmp_path):
+    workdir = tmp_path / "wt"
+    workdir.mkdir()
+    (workdir / "app.exe").write_text("x")
+    cfg = FunctionalityCheckConfig(
+        command=[sys.executable, "-c", _exec_ok_script()], require_callback=True
+    )
+    client = _FakeAdaptix(None)
+    verifier = FunctionalityVerifier(
+        cfg, [], tmp_path / "artifacts", exe_path="app.exe", client=client
+    )
+    result = verifier.check("deadbeef", workdir, "verification")
+    assert not result.ok
+    assert result.executed
+    assert result.callback is False
+    assert "no new AdaptixC2 beacon" in result.reason
+    assert client.snapshots == 1
+
+
+def test_functionality_callback_success(tmp_path):
+    workdir = tmp_path / "wt"
+    workdir.mkdir()
+    (workdir / "app.exe").write_text("x")
+    cfg = FunctionalityCheckConfig(
+        command=[sys.executable, "-c", _exec_ok_script()], require_callback=True
+    )
+    client = _FakeAdaptix({"id": "new-id", "computer": "win11"})
+    verifier = FunctionalityVerifier(
+        cfg, [], tmp_path / "artifacts", exe_path="app.exe", client=client
+    )
+    result = verifier.check("deadbeef", workdir, "verification")
+    assert result.ok
+    assert result.callback is True
+    assert result.agent["id"] == "new-id"
+    assert "new-id" in result.reason
+
+
+def test_functionality_snapshot_failure_is_check_error(tmp_path):
+    workdir = tmp_path / "wt"
+    workdir.mkdir()
+    (workdir / "app.exe").write_text("x")
+
+    class _BrokenAdaptix:
+        def snapshot(self):
+            raise AdaptixC2Error("login failed")
+
+    cfg = FunctionalityCheckConfig(
+        command=[sys.executable, "-c", _exec_ok_script()], require_callback=True
+    )
+    verifier = FunctionalityVerifier(
+        cfg, [], tmp_path / "artifacts", exe_path="app.exe", client=_BrokenAdaptix()
+    )
+    with pytest.raises(FunctionalityError, match="login failed"):
+        verifier.check("deadbeef", workdir, "verification")
+
+
+def test_evaluate_rejects_failed_functionality():
+    a = A("A")
+    b = A("B")
+    assert evaluate(D([a]), D([b]), True, True, functionality_ok=True).accepted
+    ev = evaluate(
+        D([a]), D([b]), True, True,
+        functionality_ok=False, functionality_reason="program executed, but no new AdaptixC2 beacon",
+    )
+    assert not ev.accepted
+    assert "functionality check failed" in ev.reason
+    assert "no new AdaptixC2 beacon" in ev.reason
+
+
+def test_parse_functionality_check_config():
+    assert parse_functionality_check(None) is None
+    assert parse_functionality_check(False) is None
+    enabled = parse_functionality_check({
+        "enabled": True,
+        "droppath": r"C:\rededr\data",
+        "adaptixc2": {"endpoint": "https://127.0.0.1:4321/endpoint"},
+    })
+    assert enabled is not None and enabled.enabled
+    assert enabled.droppath == r"C:\rededr\data"
+    assert enabled.require_callback is True
+    assert enabled.adaptixc2.endpoint == "https://127.0.0.1:4321/endpoint"
+    assert enabled.adaptixc2.verify_tls is False
+    assert parse_functionality_check({"enabled": False}) is None
+    execution_only = parse_functionality_check(True)
+    assert execution_only is not None
+    assert execution_only.require_callback is False
+    with pytest.raises(ValueError, match="adaptixc2"):
+        parse_functionality_check({"require_callback": True})
+
+
+def test_load_config_parses_functionality_check(tmp_path):
+    cfg_file = tmp_path / "config.json"
+    cfg_file.write_text(json.dumps({
+        "project_id": "p",
+        "repo_path": str(tmp_path / "repo"),
+        "work_dir": str(tmp_path / "work"),
+        "oracle_command": ["detonate.py"],
+        "functionality_check": {
+            "enabled": True,
+            "droppath": r"C:\rededr\data",
+            "adaptixc2": {"endpoint": "https://127.0.0.1:4321/endpoint", "password": "secret"},
+        },
+    }))
+    cfg = load_config(cfg_file)
+    assert cfg.functionality_check is not None
+    assert cfg.functionality_check.adaptixc2.password == "secret"
+    assert cfg.functionality_check.require_callback is True
+
+
+class _FakeOracle(Oracle):
+    def __init__(self, alert_sets):
+        self.alert_sets = list(alert_sets)
+        self.runs = 0
+
+    def run(self, commit, workdir, run_type):
+        self.runs += 1
+        alerts = self.alert_sets.pop(0)
+        return OracleResult(commit, {"detected": bool(alerts), "alerts": alerts})
+
+
+class _FakeAgent:
+    def __init__(self):
+        self.n = 0
+
+    def run_json(self, workdir, agent, instruction, context_file=None):
+        self.n += 1
+        if self.n > 1:
+            return {"no_optimization": True, "reason": "done"}
+        return {
+            "detection_trigger": "b",
+            "hypothesis": "h",
+            "proposed_change": "c",
+            "falsification": "f",
+        }
+
+    def run(self, workdir, agent, instruction, context_file=None):
+        (Path(workdir) / "x.txt").write_text(f"change {self.n}")
+        return "changed"
+
+
+class _ScriptedFunctionality:
+    def __init__(self, results):
+        self.results = list(results)
+        self.runs = 0
+        self.calls = []
+
+    def check(self, commit, workdir, run_type):
+        self.runs += 1
+        self.calls.append((commit, run_type))
+        return self.results.pop(0)
+
+
+def test_orchestrator_rejects_candidate_when_functionality_fails(tmp_path):
+    repo = _make_repo(tmp_path)
+    cfg = Config(
+        project_id="p", repo_path=repo, work_dir=tmp_path / "work",
+        oracle_command=[], max_iterations=1,
+    )
+    db = Database(cfg.db_path)
+    g = GitManager(repo, cfg.worktrees_dir)
+    start = g.resolve("HEAD")
+    oracle = _FakeOracle([[A("A")], [A("B")]])
+    functionality = _ScriptedFunctionality([
+        FunctionalityResult(True, "program executed and AdaptixC2 beacon old checked in",
+                            executed=True, callback=True, agent={"id": "old"}),
+        FunctionalityResult(False, "program executed, but no new AdaptixC2 beacon checked in",
+                            executed=True, callback=False),
+    ])
+    best = Orchestrator(
+        cfg, db, g, oracle, _FakeAgent(), functionality=functionality
+    ).run()
+    assert best == start
+    assert oracle.runs == 1  # candidate skipped the detection oracle
+    assert functionality.runs == 2
+    row = db.get_experiment(1)
+    assert row["decision"] == "rejected"
+    assert "functionality check failed" in row["decision_reason"]
+    functionality_db = json.loads(row["functionality_result"])
+    assert functionality_db["baseline"]["ok"] is True
+    assert functionality_db["candidate"]["ok"] is False
+    verification = json.loads(row["verification_result"])
+    assert verification["functionality"]["callback"] is False
+    db.close()
+
+
+def test_orchestrator_accepts_candidate_after_functionality_passes(tmp_path):
+    repo = _make_repo(tmp_path)
+    cfg = Config(
+        project_id="p", repo_path=repo, work_dir=tmp_path / "work",
+        oracle_command=[], max_iterations=1,
+    )
+    db = Database(cfg.db_path)
+    g = GitManager(repo, cfg.worktrees_dir)
+    start = g.resolve("HEAD")
+    oracle = _FakeOracle([[A("A")], [A("B")]])
+    functionality = _ScriptedFunctionality([
+        FunctionalityResult(True, "baseline ok", executed=True, callback=True),
+        FunctionalityResult(True, "candidate ok", executed=True, callback=True),
+    ])
+    best = Orchestrator(
+        cfg, db, g, oracle, _FakeAgent(), functionality=functionality
+    ).run()
+    assert best != start
+    assert oracle.runs == 2
+    row = db.get_experiment(1)
+    assert row["decision"] == "accepted"
+    db.close()

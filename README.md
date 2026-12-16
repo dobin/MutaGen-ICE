@@ -39,6 +39,31 @@ In `config.json`, `source_path` is your original project and `init` copies it to
 
 When an alert title is a Defender threat name (e.g. `Backdoor:Win64/AdaptixC2.MKA!MTB`), MutaGen-ICE looks it up in the [defendersearch](https://defendersearch.r00ted.ch) threat database and attaches a `threat` object (`family`, `type`, `platform`, `severity`, `variant`, and the generated `yara` rules describing the exact detection) to the alert before it reaches the analyst. This is best-effort: network errors, timeouts and 404s never fail a run, and results are cached in `<work_dir>/threat_intel_cache.json`. Disable with `"threat_intel": false`, or point `threat_intel_url` at a different instance.
 
+### Optional functionality check
+
+Detection evasions can break the program, so `functionality_check` is an optional post-build gate. It runs the executable through the same `detonate.py` harness again, but with `--droppath` set to a whitelisted directory (e.g. `C:\rededr\data`) so the AV does not block it before launch. A candidate is rejected when it did not execute, or when no new beacon checks in, before the detection oracle is even consulted. Disable it by omitting `functionality_check` or setting `"enabled": false`.
+
+```json
+"functionality_check": {
+  "enabled": true,
+  "droppath": "C:\\rededr\\data",
+  "runtime_s": 10,
+  "timeout_s": 120,
+  "require_callback": true,
+  "adaptixc2": {
+    "endpoint": "https://127.0.0.1:4321/endpoint",
+    "username": "operator1",
+    "password": "pass",
+    "version": "v1.2",
+    "verify_tls": false,
+    "timeout_s": 30,
+    "poll_interval_s": 1
+  }
+}
+```
+
+If `command` is omitted, it is derived from `oracle_command` with `--droppath` and `--runtime` added. For a callback check, `adaptixc2` logs in to the teamserver HTTP endpoint, snapshots `/agent/list` before execution, and polls for a new agent ID (`a_id`) afterwards. Set `"require_callback": false` to only check that the program executed (`status: "ok"` / `executionStarted: true`). Both the baseline and each candidate are checked; a failed baseline fails the experiment, while a failed candidate is rejected. Results are stored in the experiment DB (`functionality_result`) and shown in the history table.
+
 After a successful `init` the config is copied to `projects/<project_id>/config.json` (paths made absolute), so you can use the project name instead of the file: `python -m mutagen_ice.cli run SimpleTestApp` · `... history SimpleTestApp`. Any command also still accepts a config file path. `... history <project> --table` prints an overview table of all experiments (baseline detection, detection trigger, hypothesis, implementation, candidate verification); `... run <project> --table` prints the same table after the loop finishes. `... delete SimpleTestApp [-y]` removes the registered config and the work_dir (working copy, db); the original `source_path` is never touched. `... reset SimpleTestApp [-y]` deletes the experiment db, artifacts, worktrees and candidate refs but keeps the imported working copy and registration, so the next `run` starts from a clean slate.
 
 State lives in `<work_dir>`: `experiments.db` (projects, experiments, oracle_runs), `artifacts/` (oracle raw output, hypotheses, patches), `worktrees/build` (one persistent worktree reused across experiments). Each candidate commit is kept under `refs/mutagen/experiment-NNNN` in the target repo; the original working tree is never modified. The best-known commit only advances on accepted experiments.

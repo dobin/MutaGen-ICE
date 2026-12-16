@@ -6,6 +6,33 @@ from pathlib import Path
 
 
 @dataclass
+class AdaptixC2Config:
+    """Connection settings for the AdaptixC2 teamserver HTTP API."""
+
+    endpoint: str
+    username: str = "operator1"
+    password: str = "pass"
+    version: str = "v1.2"
+    verify_tls: bool = False  # the teamserver uses a self-signed certificate by default
+    request_timeout_s: float = 10.0
+    timeout_s: float = 30.0  # how long to wait for a new beacon after execution
+    poll_interval_s: float = 1.0
+
+
+@dataclass
+class FunctionalityCheckConfig:
+    """Optional post-build check that the program still executes / calls back."""
+
+    enabled: bool = True
+    command: list[str] | None = None  # None: derive from oracle_command + droppath/runtime_s
+    droppath: str | None = None  # e.g. C:\rededr\data (whitelisted drop directory)
+    runtime_s: int | None = None  # override detonate.py --runtime
+    timeout_s: int = 120
+    require_callback: bool | None = None  # default: true when adaptixc2 is configured
+    adaptixc2: AdaptixC2Config | None = None
+
+
+@dataclass
 class Config:
     project_id: str
     repo_path: Path
@@ -30,6 +57,7 @@ class Config:
     threat_intel: bool = True  # look up Defender threat names in the defendersearch API
     threat_intel_url: str = "https://defendersearch.r00ted.ch/api/threat"
     threat_intel_timeout_s: float = 10.0
+    functionality_check: FunctionalityCheckConfig | None = None
 
     @property
     def db_path(self) -> Path:
@@ -75,6 +103,76 @@ def register_project(config_file: str | Path, cfg: Config) -> Path:
     return dest
 
 
+def parse_functionality_check(raw) -> FunctionalityCheckConfig | None:
+    """Parse the optional ``functionality_check`` config section.
+
+    Accepted forms: absent/false (disabled), true (execution check only, command
+    derived from oracle_command), or an object with ``enabled``, ``command``,
+    ``droppath``, ``runtime_s``, ``timeout_s``, ``require_callback`` and
+    ``adaptixc2`` settings.
+    """
+    if raw is None or raw is False:
+        return None
+    if raw is True:
+        return FunctionalityCheckConfig(enabled=True, require_callback=False)
+    if not isinstance(raw, dict):
+        raise ValueError("functionality_check must be a boolean or an object")
+    if not raw.get("enabled", True):
+        return None
+
+    adapter_raw = raw.get("adaptixc2")
+    if adapter_raw is None and isinstance(raw.get("callback"), dict):
+        callback = raw["callback"]
+        if callback.get("type") == "adaptixc2":
+            adapter_raw = callback
+    adaptix = None
+    if adapter_raw is not None:
+        if not isinstance(adapter_raw, dict):
+            raise ValueError("functionality_check.adaptixc2 must be an object")
+        endpoint = adapter_raw.get("endpoint")
+        if not endpoint:
+            raise ValueError("functionality_check.adaptixc2.endpoint is required")
+        adaptix = AdaptixC2Config(
+            endpoint=str(endpoint),
+            username=str(adapter_raw.get("username", "operator1")),
+            password=str(adapter_raw.get("password", "pass")),
+            version=str(adapter_raw.get("version", "v1.2")),
+            verify_tls=bool(adapter_raw.get("verify_tls", False)),
+            request_timeout_s=float(adapter_raw.get("request_timeout_s", 10.0)),
+            timeout_s=float(adapter_raw.get("timeout_s", 30.0)),
+            poll_interval_s=float(adapter_raw.get("poll_interval_s", 1.0)),
+        )
+
+    command = raw.get("command")
+    if command is not None:
+        if not isinstance(command, list) or not all(isinstance(x, str) for x in command):
+            raise ValueError("functionality_check.command must be a list of strings")
+        command = list(command)
+    droppath = raw.get("droppath")
+    if droppath is not None:
+        droppath = str(droppath)
+    runtime_raw = raw.get("runtime_s", raw.get("runtime"))
+    runtime_s = int(runtime_raw) if runtime_raw is not None else None
+
+    require = raw.get("require_callback")
+    if require is None:
+        require = adaptix is not None
+    require = bool(require)
+    if require and adaptix is None:
+        raise ValueError(
+            "functionality_check.require_callback is true but functionality_check.adaptixc2 is not configured"
+        )
+    return FunctionalityCheckConfig(
+        enabled=True,
+        command=command,
+        droppath=droppath,
+        runtime_s=runtime_s,
+        timeout_s=int(raw.get("timeout_s", 120)),
+        require_callback=require,
+        adaptixc2=adaptix,
+    )
+
+
 def load_config(path: str | Path) -> Config:
     path = resolve_config_path(path)
     raw = json.loads(path.read_text(encoding="utf-8"))
@@ -85,6 +183,7 @@ def load_config(path: str | Path) -> Config:
         return q if q.is_absolute() else (base / q).resolve()
 
     raw.pop("acceptance", None)  # obsolete: success is defined by alert changes
+    functionality_check = parse_functionality_check(raw.pop("functionality_check", None))
     work = resolve(raw.pop("work_dir", ".mutagen"))
     src_raw = raw.pop("source_path", None)
     source = resolve(src_raw) if src_raw else None
@@ -95,4 +194,10 @@ def load_config(path: str | Path) -> Config:
         repo = work / "repo"  # local working copy
     else:
         raise ValueError("config needs repo_path or source_path")
-    return Config(repo_path=repo, work_dir=work, source_path=source, **raw)
+    return Config(
+        repo_path=repo,
+        work_dir=work,
+        source_path=source,
+        functionality_check=functionality_check,
+        **raw,
+    )

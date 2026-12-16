@@ -33,7 +33,7 @@ Prepare your C2. Lets say its in ~/C2. It should include:
   * fully working and able to connect to the C2 (from the remote DetonatorAgent VM)
   * as source, with compile instructions
 
-This ICE modifies the beacon source code until its not detected anymore. 
+This ICE modifies the beacon source code until the test comes back negative. 
 
 DetonatorAgent VM is our oracle and test target, we bypass the EDR installed on it. 
 
@@ -45,8 +45,8 @@ then bypass the EDR by breaking.
 You need to be able to do these things: 
 * Start the C2
 * Have the beacon working and configured in the current setup
-* Re/compile the beacon somehow (via REST API, C2 client, makefile, whatever)
-* [optional] a way to get notified on incoming C2 connections (some kind of API too)
+* Re/compile the beacon (via REST API, C2 client, makefile, whatever)
+* [optional] get notified on incoming C2 connections (for verification)
 
 We need to create a config to set the required options to do all of above. Specially: 
 * C2 git source path
@@ -62,31 +62,43 @@ Test it.
 
 It may need to code a bit. And require the admin credentials of the C2. That's ok. 
 
-Make sure that everything works as intended first (C2 server, beacon, compile, and properly
-configured DetonatorAgent server). 
+Make sure that everything works as intended (C2 server, beacon, compile, and properly
+configured DetonatorAgent server) before creating the config. 
+
+We now have a `config_c2.json`. 
 
 
 ## Run it
 
-To try MutaGen-ICE on your project, copy `config.example.json` to `config.json` and edit it. Point `source_path` at your original project (or `repo_path` at an existing git repository), then set `build_command`, `test_command`, `exe_path` and `oracle_command` to match your project and harness.
-
-Then initialize the project with:
+Initialize the project with the `config_c2.json`. This will show if it works:
 
 ```
 python -m mutagen_ice.cli init config.json
 ```
 
-This copies your sources into a working copy under `<work_dir>/repo`, initializes git if needed, and builds the persistent worktree to verify that the executable and tests are produced (and to warm the build cache). Once initialization succeeds, start the optimization loop:
+This copies your sources into a working copy under `<work_dir>/repo`, initializes git if needed, and builds the persistent worktree to verify that the executable and tests are produced (and to warm the build cache). 
+
+Once initialization succeeds, start the optimization loop:
 
 ```
 python -m mutagen_ice.cli run config.json
 ```
 
-After a successful `init` the project is also registered by `project_id`, so later commands can use the project name instead of the config file.
+It will exit once it achieved its goal with the working source in git.
 
 See [Details](#details) for configuration options, oracle output format, project management and where state is stored.
 
-## Other commands
+After a successful `init` the project is also registered by `project_id`, so later commands can use the project name instead of the config file.
+
+
+## Inspection
+
+```
+todo
+```
+
+
+## Commands
 
 `python -m mutagen_ice.cli ...`:
 

@@ -1,15 +1,72 @@
 # MutaGen-ICE
 
-Oracle-driven optimization loop (Phase 1, see `docs/IDEA.md`). Python controls the
-state machine; OpenCode analyses (read-only) and implements; the oracle measures;
-deterministic code decides.
+Oracle-driven optimization loop.
 
 ```
 best commit -> oracle (exploration) -> analyst hypothesis -> implementer in git worktree
             -> build + tests -> oracle (verification) -> accept/reject -> repeat
 ```
 
+This is optimized for Defender/MDE. It works with basically all other EDRs (with DetonatorAgent support). 
+
+For LLM I currently recommend DeepSeek V4.1 Flash 1017 / 1214. 
+
+For this to run, you need a specific setup: 
+* A Windows VM with 
+  * DetonatorAgent to execute your beacon
+* A Linux VM with
+  * This repo
+  * OpenCode LLM Agent
+  * your C2 framework server
+  * a way to compile your C2 framework beacon
+  * [optional] a way to get notified on incoming C2 connections
+
+Use freshly installed dedicated VMs as a lab setup. 
+
+
 ## Setup
+
+Prepare your C2. Lets say its in ~/C2. It should include: 
+* The server
+  * running
+* The beacon
+  * fully working and able to connect to the C2 (from the remote DetonatorAgent VM)
+  * as source, with compile instructions
+
+This ICE modifies the beacon source code until its not detected anymore. 
+
+DetonatorAgent VM is our oracle and test target, we bypass the EDR installed on it. 
+
+*Note: make sure to properly configure the EDR whitelist/exception entry default 
+`c:\RedEdr\data`*. If unsure, set "functionality_check.enabled = false" in the config.json. 
+This will disable that the AI checks if the beacon still works correctly. It may
+then bypass the EDR by breaking. 
+
+You need to be able to do these things: 
+* Start the C2
+* Have the beacon working and configured in the current setup
+* Re/compile the beacon somehow (via REST API, C2 client, makefile, whatever)
+* [optional] a way to get notified on incoming C2 connections (some kind of API too)
+
+We need to create a config to set the required options to do all of above. Specially: 
+* C2 git source path
+* build command
+* resulting exe path
+* detonate.py from DetonatorAgent path & IP
+
+Just let your LLM agent create the config. Prompt in your `Mutagen-ICE` repo directory: 
+```
+Create a config.json for C2 located in ~/C2.
+Test it. 
+```
+
+It may need to code a bit. And require the admin credentials of the C2. That's ok. 
+
+Make sure that everything works as intended first (C2 server, beacon, compile, and properly
+configured DetonatorAgent server). 
+
+
+## Run it
 
 To try MutaGen-ICE on your project, copy `config.example.json` to `config.json` and edit it. Point `source_path` at your original project (or `repo_path` at an existing git repository), then set `build_command`, `test_command`, `exe_path` and `oracle_command` to match your project and harness.
 
@@ -28,6 +85,22 @@ python -m mutagen_ice.cli run config.json
 After a successful `init` the project is also registered by `project_id`, so later commands can use the project name instead of the config file.
 
 See [Details](#details) for configuration options, oracle output format, project management and where state is stored.
+
+## Other commands
+
+`python -m mutagen_ice.cli ...`:
+
+| Command | Purpose |
+| --- | --- |
+| `init <config>` | Initialize the working copy and persistent worktree, verify the build/tests, and register the project. |
+| `run <project-or-config> [--iterations N] [--table]` | Run the optimization loop. `--table` prints an experiment overview when it finishes. |
+| `history <project-or-config> [--table]` | Print experiment records as JSON lines, or use `--table` for a readable overview. |
+| `export <project-or-config> [-o file.md]` | Export all experiment phases to Markdown; by default, writes to `<work_dir>/history.md`. |
+| `reset <project-or-config> [-y]` | Remove the experiment database, artifacts, worktrees, and candidate refs while keeping the registered project and imported working copy. |
+| `delete <project-or-config> [-y]` | Delete the project registration and work directory. The original `source_path` is not touched. |
+
+After initialization, use the project name in place of the JSON config file path for any command, for example `python -m mutagen_ice.cli run SimpleTestApp` or `python -m mutagen_ice.cli history SimpleTestApp --table`. Config file paths remain supported too.
+
 
 ## Details
 

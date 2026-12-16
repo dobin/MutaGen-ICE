@@ -86,6 +86,9 @@ def describe_functionality(result: FunctionalityResult) -> str:
     return f"{', '.join(bits)}: {result.reason}"
 
 
+LOG_VALUE_LIMIT = 120
+
+
 def _short(value, limit: int = 300) -> str:
     text = value if isinstance(value, str) else json.dumps(value, default=str)
     text = " ".join(text.split())
@@ -258,7 +261,7 @@ class Orchestrator:
         db.update_experiment(exp_id, state="HYPOTHESIS_CREATED", hypothesis=hypothesis)
         if hypothesis.get("no_optimization"):
             reason = str(hypothesis.get("reason", "analyst found nothing justified"))
-            log.info("analyst: no optimization proposed: %s", _short(reason, 1000))
+            log.info("analyst: no optimization proposed: %s", _short(reason, LOG_VALUE_LIMIT))
             db.update_experiment(
                 exp_id, state="DONE", decision="no_optimization",
                 decision_reason=reason,
@@ -269,11 +272,11 @@ class Orchestrator:
             raise RuntimeError(f"hypothesis missing required fields: {missing}")
         log.info("analyst hypothesis:")
         for key in REQUIRED_HYPOTHESIS_KEYS:
-            log.info("  %s: %s", key.replace("_", " "), _short(hypothesis[key], 800))
+            log.info("  %s: %s", key.replace("_", " "), _short(hypothesis[key], LOG_VALUE_LIMIT))
         for key, value in hypothesis.items():
             if key in REQUIRED_HYPOTHESIS_KEYS or key == "no_optimization":
                 continue
-            log.info("  %s: %s", key.replace("_", " "), _short(value, 800))
+            log.info("  %s: %s", key.replace("_", " "), _short(value, LOG_VALUE_LIMIT))
 
         # 3. Implementation in the same persistent worktree (clean checkout at best)
         cand_wt = self.git.checkout_worktree("build", best)
@@ -289,7 +292,7 @@ class Orchestrator:
             impl_ctx,
         )
         db.update_experiment(exp_id, state="IMPLEMENTED", implementation=summary)
-        log.info("implementer: %s", _short(summary, 1500))
+        log.info("implementer: %s", _short(summary, LOG_VALUE_LIMIT))
         if not self.git.has_changes(cand_wt):
             raise RuntimeError("implementer made no changes")
 

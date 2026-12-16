@@ -18,6 +18,7 @@ from mutagen_ice.orchestrator import Orchestrator, describe_result
 from mutagen_ice.report import detection_summary, format_experiments_table
 from mutagen_ice import setup as setup_mod
 from mutagen_ice.setup import reset_project, resolve_tool
+from mutagen_ice.threat_intel import ThreatIntel, looks_like_threat_name
 
 
 def A(title, severity="High", category="process", source="test"):
@@ -97,6 +98,125 @@ def test_command_oracle_preflights_missing_exe(tmp_path):
     )
     with pytest.raises(OracleError, match="exe not found"):
         oracle.run("deadbeef", tmp_path, "exploration")
+
+
+def test_looks_like_threat_name():
+    assert looks_like_threat_name("Backdoor:Win64/AdaptixC2.MKA!MTB")
+    assert looks_like_threat_name("HackTool:Win32/Mimikatz!pz")
+    assert not looks_like_threat_name("RegAsr")
+    assert not looks_like_threat_name("Suspicious behaviour")
+
+
+class _FakeResponse:
+    def __init__(self, payload: bytes):
+        self._payload = payload
+
+    def read(self) -> bytes:
+        return self._payload
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+def _threat_payload(name="Backdoor:Win64/AdaptixC2.MKA!MTB"):
+    return {
+        "name": name,
+        "family": "AdaptixC2",
+        "type": "Backdoor",
+        "platform": "Win64",
+        "severity": "Critical",
+        "variant": "MKA",
+        "signature_count": 2,
+        "generated": {"yara": {"status": "generated", "items": ["rule X { condition: true }"]}},
+    }
+
+
+def test_threat_intel_enriches_alerts(monkeypatch, tmp_path):
+    import mutagen_ice.threat_intel as ti
+
+    calls = []
+
+    def fake_urlopen(request, timeout=None):
+        calls.append(request.full_url)
+        return _FakeResponse(json.dumps(_threat_payload()).encode())
+
+    monkeypatch.setattr(ti.urllib.request, "urlopen", fake_urlopen)
+    intel = ThreatIntel(cache_path=tmp_path / "cache.json")
+    alerts = [A("Backdoor:Win64/AdaptixC2.MKA!MTB"), A("RegAsr")]
+    intel.enrich_alerts(alerts)
+
+    assert alerts[0]["threat"]["family"] == "AdaptixC2"
+    assert alerts[0]["threat"]["yara"] == ["rule X { condition: true }"]
+    assert "threat_name=Backdoor%3AWin64%2FAdaptixC2.MKA%21MTB" in calls[0]
+    assert "threat" not in alerts[1]  # non-threat titles are not looked up
+    assert len(calls) == 1
+
+
+def test_threat_intel_caches_and_persists(monkeypatch, tmp_path):
+    import mutagen_ice.threat_intel as ti
+
+    calls = []
+
+    def fake_urlopen(request, timeout=None):
+        calls.append(request.full_url)
+        return _FakeResponse(json.dumps(_threat_payload()).encode())
+
+    monkeypatch.setattr(ti.urllib.request, "urlopen", fake_urlopen)
+    cache = tmp_path / "cache.json"
+    ThreatIntel(cache_path=cache).lookup("Backdoor:Win64/AdaptixC2.MKA!MTB")
+    ThreatIntel(cache_path=cache).lookup("Backdoor:Win64/AdaptixC2.MKA!MTB")
+    assert len(calls) == 1  # second lookup served from the persisted cache
+
+
+def test_threat_intel_404_is_not_an_error(monkeypatch, tmp_path):
+    import mutagen_ice.threat_intel as ti
+
+    def fake_urlopen(request, timeout=None):
+        raise ti.urllib.error.HTTPError(request.full_url, 404, "Not Found", {}, None)
+
+    monkeypatch.setattr(ti.urllib.request, "urlopen", fake_urlopen)
+    intel = ThreatIntel(cache_path=tmp_path / "cache.json")
+    alerts = [A("Backdoor:Win64/Unknown!MTB")]
+    intel.enrich_alerts(alerts)
+    assert "threat" not in alerts[0]
+
+
+def test_threat_intel_network_error_is_not_an_error(monkeypatch, tmp_path):
+    import mutagen_ice.threat_intel as ti
+
+    def fake_urlopen(request, timeout=None):
+        raise ti.urllib.error.URLError("unreachable")
+
+    monkeypatch.setattr(ti.urllib.request, "urlopen", fake_urlopen)
+    intel = ThreatIntel(cache_path=tmp_path / "cache.json")
+    alerts = [A("Backdoor:Win64/AdaptixC2.MKA!MTB")]
+    intel.enrich_alerts(alerts)  # must not raise
+    assert "threat" not in alerts[0]
+
+
+def test_command_oracle_enriches_alerts_with_threat_intel(tmp_path, monkeypatch):
+    import mutagen_ice.threat_intel as ti
+
+    def fake_urlopen(request, timeout=None):
+        return _FakeResponse(json.dumps(_threat_payload()).encode())
+
+    monkeypatch.setattr(ti.urllib.request, "urlopen", fake_urlopen)
+    script = (
+        "import json; print(json.dumps(dict(status='virus', detected=True, "
+        "alerts=[{{'title': 'Backdoor:Win64/AdaptixC2.MKA!MTB', 'severity': 'Critical'}}])))"
+    )
+    oracle = CommandOracle(
+        [sys.executable, "-c", script],
+        tmp_path / "artifacts",
+        threat_intel=ThreatIntel(cache_path=tmp_path / "cache.json"),
+    )
+    result = oracle.run("deadbeef", tmp_path, "exploration")
+    assert result.alerts[0]["threat"]["family"] == "AdaptixC2"
+    # Threat info must not change the alert identity used for accept/reject.
+    assert result.alert_signatures == frozenset({("", "backdoor:win64/adaptixc2.mka!mtb", "critical", "", "")})
 
 
 def test_resolve_tool_skips_vswhere_without_msvc(monkeypatch):

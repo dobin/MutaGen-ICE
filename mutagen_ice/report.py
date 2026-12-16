@@ -53,8 +53,13 @@ def detection_summary(metrics: Any) -> str:
     titles = []
     for alert in alerts:
         title = alert.get("title") or alert.get("category") or alert.get("source")
-        if title and str(title) not in titles:
-            titles.append(str(title))
+        if not title:
+            continue
+        threat = alert.get("threat")
+        family = threat.get("family") if isinstance(threat, dict) else None
+        label = f"{title} ({family})" if family and family not in str(title) else str(title)
+        if label not in titles:
+            titles.append(label)
     if titles:
         text += ": " + ", ".join(titles)
     return text

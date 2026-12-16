@@ -16,6 +16,11 @@ summary of previous experiments (do not repeat failed hypotheses). The goal is t
 change the program so it produces no alerts, or a different set of alerts than the
 current best version.
 
+Each alert may carry a `threat` object looked up from the defendersearch threat
+database: `family`, `type`, `platform`, `severity`, `variant`, and the generated
+`yara` rules that describe the exact byte patterns the signature matches. Use the
+YARA rules to reason about which concrete bytes/structures trigger detection.
+
 Reply with ONE JSON object and nothing after it:
 {
   "detection_trigger": "what exactly triggers detection",

@@ -13,6 +13,7 @@ from .oracle import CommandOracle
 from .orchestrator import Orchestrator, run_step
 from .report import format_experiments_table
 from .setup import delete_project, init_and_test, reset_project
+from .threat_intel import ThreatIntel
 
 
 def _print_table(text: str) -> None:
@@ -92,7 +93,14 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     git = GitManager(cfg.repo_path, cfg.worktrees_dir)
-    oracle = CommandOracle(cfg.oracle_command, cfg.artifacts_dir, cfg.oracle_timeout_s, cfg.exe_path)
+    threat_intel = (
+        ThreatIntel(cfg.threat_intel_url, cfg.threat_intel_timeout_s, cfg.threat_intel_cache_path)
+        if cfg.threat_intel
+        else None
+    )
+    oracle = CommandOracle(
+        cfg.oracle_command, cfg.artifacts_dir, cfg.oracle_timeout_s, cfg.exe_path, threat_intel
+    )
     agent = OpenCodeDriver(
         cfg.agent_timeout_s, cfg.opencode_model, work_dir=cfg.work_dir, artifacts_dir=cfg.artifacts_dir
     )

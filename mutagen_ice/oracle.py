@@ -5,6 +5,7 @@ import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .threat_intel import ThreatIntel
 from .util import format_command
 
 
@@ -91,12 +92,18 @@ class CommandOracle(Oracle):
     """
 
     def __init__(
-        self, command: list[str], artifacts_dir: Path, timeout_s: int = 3600, exe_path: str | None = None
+        self,
+        command: list[str],
+        artifacts_dir: Path,
+        timeout_s: int = 3600,
+        exe_path: str | None = None,
+        threat_intel: ThreatIntel | None = None,
     ):
         self.command = command
         self.artifacts_dir = artifacts_dir
         self.timeout_s = timeout_s
         self.exe_path = exe_path
+        self.threat_intel = threat_intel
 
     def run(self, commit: str, workdir: Path, run_type: str) -> OracleResult:
         exe_path = workdir / self.exe_path if self.exe_path else None
@@ -146,6 +153,10 @@ class CommandOracle(Oracle):
                 f"{self._failure_context(r, cmd, workdir, raw)}"
             )
         env = metrics.pop("environment", None)
+        if self.threat_intel is not None:
+            alerts = metrics.get("alerts")
+            if isinstance(alerts, list):
+                self.threat_intel.enrich_alerts([a for a in alerts if isinstance(a, dict)])
         return OracleResult(
             commit=commit, metrics=metrics, raw_path=str(raw), environment=env if isinstance(env, dict) else {}
         )

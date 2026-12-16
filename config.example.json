@@ -10,5 +10,8 @@
   "base_ref": "HEAD",
   "max_iterations": 5,
   "analyst_agent": "analyst",
-  "implementer_agent": "implementer"
+  "implementer_agent": "implementer",
+
+  "threat_intel": true,
+  "threat_intel_url": "https://defendersearch.r00ted.ch/api/threat"
 }

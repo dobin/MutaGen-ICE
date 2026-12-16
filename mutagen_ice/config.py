@@ -27,6 +27,9 @@ class Config:
     analyst_agent: str = "analyst"
     implementer_agent: str = "implementer"
     opencode_model: str | None = None
+    threat_intel: bool = True  # look up Defender threat names in the defendersearch API
+    threat_intel_url: str = "https://defendersearch.r00ted.ch/api/threat"
+    threat_intel_timeout_s: float = 10.0
 
     @property
     def db_path(self) -> Path:
@@ -39,6 +42,10 @@ class Config:
     @property
     def artifacts_dir(self) -> Path:
         return self.work_dir / "artifacts"
+
+    @property
+    def threat_intel_cache_path(self) -> Path:
+        return self.work_dir / "threat_intel_cache.json"
 
 
 PROJECTS_DIR = Path(__file__).resolve().parent.parent / "projects"

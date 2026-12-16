@@ -57,7 +57,12 @@ def describe_result(result: OracleResult) -> str:
         bits.append("correctness=FAILED")
     lines = [", ".join(bits)]
     if result.alerts:
-        titles = [str(a.get("title") or a.get("category") or a.get("source") or "?") for a in result.alerts]
+        titles = []
+        for a in result.alerts:
+            title = str(a.get("title") or a.get("category") or a.get("source") or "?")
+            threat = a.get("threat")
+            family = threat.get("family") if isinstance(threat, dict) else None
+            titles.append(f"{title} ({family})" if family and family not in title else title)
         shown = "; ".join(titles[:10]) + (f"; ... (+{len(titles) - 10} more)" if len(titles) > 10 else "")
         lines.append(f"  alerts: {shown}")
     evidence = m.get("detectionEvidence")

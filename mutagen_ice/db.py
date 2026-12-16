@@ -82,6 +82,10 @@ class Database:
         )
         self.conn.commit()
 
+    def project(self, project_id: str) -> dict | None:
+        row = self.conn.execute("SELECT * FROM projects WHERE id=?", (project_id,)).fetchone()
+        return dict(row) if row else None
+
     # experiments
     def next_iteration(self, project_id: str) -> int:
         row = self.conn.execute(
@@ -118,6 +122,13 @@ class Database:
         ).fetchall()
         return [dict(r) for r in rows]
 
+    def experiment_records(self, project_id: str) -> list[dict]:
+        """All columns of every experiment of a project, oldest first, for exports."""
+        rows = self.conn.execute(
+            "SELECT * FROM experiments WHERE project_id=? ORDER BY id", (project_id,)
+        ).fetchall()
+        return [dict(r) for r in rows]
+
     def history(self, project_id: str, limit: int = 20) -> list[dict]:
         """Compact summaries of past experiments, oldest first, for the analyst."""
         rows = self.conn.execute(
@@ -140,6 +151,13 @@ class Database:
         return out
 
     # oracle runs
+    def oracle_runs(self, experiment_id: int) -> list[dict]:
+        """All oracle runs recorded for an experiment, oldest first."""
+        rows = self.conn.execute(
+            "SELECT * FROM oracle_runs WHERE experiment_id=? ORDER BY id", (experiment_id,)
+        ).fetchall()
+        return [dict(r) for r in rows]
+
     def record_oracle_run(
         self,
         experiment_id: int,

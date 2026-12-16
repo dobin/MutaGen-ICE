@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import shutil
 import textwrap
+from pathlib import Path
 from typing import Any, Sequence
 
 # (header, preferred width). Widths are scaled down to fit the terminal.
@@ -190,3 +191,327 @@ def format_experiments_table(experiments: Sequence[dict]) -> str:
         for experiment in experiments
     ]
     return format_table([header for header, _ in _COLUMNS], rows, [width for _, width in _COLUMNS])
+
+
+# --- Markdown export -------------------------------------------------------
+
+
+def _md_cell(value: Any) -> str:
+    """Make a value safe for a single markdown table cell."""
+    return _one_line(value).replace("|", "\\|") or "-"
+
+
+def _fenced(text: Any, language: str = "") -> list[str]:
+    body = str(text).rstrip("\n")
+    fence = "```"
+    while fence in body:
+        fence += "`"
+    return [f"{fence}{language}", body, fence]
+
+
+def _render_value_lines(name: str, value: Any, indent: int = 0) -> list[str]:
+    """Render a hypothesis field as markdown, preserving arbitrary JSON values."""
+    pad = " " * indent
+    label = str(name).replace("_", " ")
+    if isinstance(value, dict):
+        lines = [f"{pad}- **{label}:**"]
+        for key, item in value.items():
+            lines.extend(_render_value_lines(key, item, indent + 2))
+        return lines
+    if isinstance(value, list):
+        if not value:
+            return [f"{pad}- **{label}:** (none)"]
+        lines = [f"{pad}- **{label}:**"]
+        for item in value:
+            if isinstance(item, (dict, list)):
+                lines.append(f"{pad}  - ```json")
+                lines.extend(f"{pad}    {line}" for line in json.dumps(item, indent=2, default=str).splitlines())
+                lines.append(f"{pad}    ```")
+            else:
+                lines.append(f"{pad}  - {_one_line(item)}")
+        return lines
+    text = "" if value is None else str(value)
+    if "\n" in text:
+        lines = [f"{pad}- **{label}:**", ""]
+        lines.extend(_fenced(text))
+        lines.append("")
+        return lines
+    return [f"{pad}- **{label}:** {text or '-'}"]
+
+
+def _render_metrics(metrics: Any) -> list[str]:
+    """Render oracle metrics (detection summary, alerts, key fields, raw JSON)."""
+    metrics = _load(metrics)
+    if not isinstance(metrics, dict):
+        return [f"- {_one_line(metrics) if metrics else 'no result recorded'}"]
+    lines = [f"- **Summary:** {detection_summary(metrics)}"]
+    for key, label in (
+        ("status", "Status"),
+        ("detected", "Detected"),
+        ("alert_count", "Alerts"),
+        ("detectionStage", "Detection stage"),
+        ("runtime", "Runtime"),
+        ("detectionEvidence", "Detection evidence"),
+        ("executionStarted", "Execution started"),
+        ("message", "Message"),
+        ("error", "Error"),
+    ):
+        if metrics.get(key) is not None:
+            lines.append(f"- **{label}:** {_one_line(metrics[key])}")
+    alerts = _alerts(metrics)
+    if alerts:
+        lines.append("- **Alert details:**")
+        for alert in alerts:
+            title = alert.get("title") or alert.get("category") or alert.get("source") or "alert"
+            bits = []
+            for key, label in (
+                ("severity", "severity"),
+                ("category", "category"),
+                ("source", "source"),
+                ("detectionSource", "detection source"),
+                ("detectedAt", "detected at"),
+            ):
+                if alert.get(key):
+                    bits.append(f"{label}: {_one_line(alert[key])}")
+            threat = alert.get("threat")
+            if isinstance(threat, dict):
+                family = threat.get("family")
+                name = threat.get("name")
+                if family or name:
+                    bits.append(f"threat: {_one_line(' / '.join(x for x in (name, family) if x))}")
+            lines.append(f"  - **{_one_line(title)}**" + (f" — {', '.join(bits)}" if bits else ""))
+    lines.extend(["", "<details><summary>Raw metrics</summary>", ""])
+    lines.extend(_fenced(json.dumps(metrics, indent=2, default=str), "json"))
+    lines.extend(["", "</details>"])
+    return lines
+
+
+def _render_functionality(result: Any) -> list[str]:
+    result = _load(result)
+    if not isinstance(result, dict):
+        return ["- no functionality check recorded"]
+    lines = [
+        f"- **Result:** {'OK' if result.get('ok') else 'FAILED'} — {_one_line(result.get('reason') or '-')}",
+        f"- **Executed:** {result.get('executed')}",
+    ]
+    if result.get("callback") is not None:
+        lines.append(f"- **Callback received:** {result.get('callback')}")
+    info = result.get("callback_info")
+    if isinstance(info, dict):
+        fields = ", ".join(
+            f"{k}={_one_line(info[k])}"
+            for k in ("id", "name", "computer", "username", "process", "pid", "listener")
+            if info.get(k) not in (None, "")
+        )
+        if fields:
+            lines.append(f"- **Callback:** {fields}")
+    if result.get("raw_path"):
+        lines.append(f"- **Raw output:** `{result['raw_path']}`")
+    return lines
+
+
+def _render_hypothesis(hypothesis: Any) -> list[str]:
+    hypothesis = _load(hypothesis)
+    if not hypothesis:
+        return ["No hypothesis recorded."]
+    if not isinstance(hypothesis, dict):
+        return [str(hypothesis)]
+    if hypothesis.get("no_optimization"):
+        return [f"**No optimization proposed:** {_one_line(hypothesis.get('reason') or '-')}"]
+    ordered = (
+        "detection_trigger",
+        "hypothesis",
+        "evidence",
+        "why_slow",
+        "proposed_change",
+        "expected_effect",
+        "confidence",
+        "risks",
+        "falsification",
+    )
+    lines: list[str] = []
+    for key in ordered:
+        if key in hypothesis and hypothesis[key] not in (None, "", []):
+            lines.extend(_render_value_lines(key, hypothesis[key]))
+    for key, value in hypothesis.items():
+        if key in ordered or key == "no_optimization":
+            continue
+        lines.extend(_render_value_lines(key, value))
+    return lines or ["No hypothesis recorded."]
+
+
+def _render_patch(patch_reference: Any) -> list[str]:
+    if not patch_reference:
+        return []
+    lines = [f"- **Patch reference:** `{patch_reference}`"]
+    try:
+        path = Path(str(patch_reference))
+        if path.is_file():
+            lines.extend(["", "<details><summary>Candidate patch</summary>", ""])
+            lines.extend(_fenced(path.read_text(encoding="utf-8", errors="replace"), "diff"))
+            lines.extend(["", "</details>"])
+    except OSError:
+        pass
+    return lines
+
+
+def _render_oracle_runs(runs: Sequence[dict]) -> list[str]:
+    if not runs:
+        return []
+    lines = ["### Oracle runs", ""]
+    for run in runs:
+        lines.append(
+            f"#### {run.get('run_type') or 'run'} — `{_short_sha(run.get('commit_sha'))}`"
+        )
+        lines.append("")
+        if run.get("created_at"):
+            lines.append(f"- **Recorded:** {run['created_at']}")
+        if run.get("artifact_location"):
+            lines.append(f"- **Raw output:** `{run['artifact_location']}`")
+        environment = _load(run.get("environment"))
+        if environment:
+            lines.append(
+                "- **Environment:** `" + _one_line(json.dumps(environment, default=str)) + "`"
+            )
+        lines.append("")
+        lines.extend(_render_metrics(run.get("metrics")))
+        lines.append("")
+    return lines
+
+
+def _short_sha(commit: Any) -> str:
+    return str(commit)[:12] if commit else "-"
+
+
+def format_experiments_markdown(
+    project_id: str,
+    project: dict | None = None,
+    experiments: Sequence[dict] = (),
+    oracle_runs: dict[int, list[dict]] | None = None,
+) -> str:
+    """Full human-readable Markdown report of every experiment and its phases."""
+    oracle_runs = oracle_runs or {}
+    lines = [f"# Mutagen-ICE experiment history: {project_id}", ""]
+    if project:
+        lines.extend(
+            [
+                f"- **Project:** `{project.get('id', project_id)}`",
+                f"- **Repository:** `{project.get('repo_path', '-')}`",
+                f"- **Original commit:** `{project.get('original_commit', '-')}`",
+                f"- **Best commit:** `{project.get('best_commit', '-')}`",
+            ]
+        )
+        if project.get("updated_at"):
+            lines.append(f"- **Last updated:** {project['updated_at']}")
+        lines.append("")
+
+    if not experiments:
+        lines.append("No experiments recorded yet.")
+        return "\n".join(lines) + "\n"
+
+    lines.extend(
+        [
+            "## Overview",
+            "",
+            "| Iter | State | Decision | Base | Candidate | Hypothesis | Reason |",
+            "| --- | --- | --- | --- | --- | --- | --- |",
+        ]
+    )
+    for exp in experiments:
+        lines.append(
+            "| "
+            + " | ".join(
+                [
+                    _md_cell(exp.get("iteration")),
+                    _md_cell(exp.get("state") or "-"),
+                    _md_cell(exp.get("decision") or "-"),
+                    f"`{_short_sha(exp.get('base_commit'))}`",
+                    f"`{_short_sha(exp.get('candidate_commit'))}`",
+                    _md_cell(_hypothesis_cell(exp)),
+                    _md_cell(exp.get("decision_reason") or "-"),
+                ]
+            )
+            + " |"
+        )
+    lines.append("")
+
+    for exp in experiments:
+        decision = str(exp.get("decision") or exp.get("state") or "pending").upper()
+        lines.extend([f"## Experiment {exp.get('iteration')} — {decision}", ""])
+        lines.append(f"- **Created:** {exp.get('created_at') or '-'}")
+        lines.append(f"- **State:** {exp.get('state') or '-'}")
+        lines.append(f"- **Base commit:** `{exp.get('base_commit') or '-'}`")
+        lines.append(f"- **Candidate commit:** `{exp.get('candidate_commit') or '-'}`")
+        lines.append(f"- **Decision:** {exp.get('decision') or '-'}")
+        lines.append(f"- **Decision reason:** {_one_line(exp.get('decision_reason') or '-')}")
+        lines.append("")
+
+        lines.extend(["### Phase 1 — Exploration (baseline detection)", ""])
+        if exp.get("exploration_result"):
+            lines.extend(_render_metrics(exp.get("exploration_result")))
+        else:
+            lines.append("No baseline result recorded.")
+        lines.append("")
+
+        lines.extend(["### Phase 2 — Analysis (hypothesis)", ""])
+        lines.extend(_render_hypothesis(exp.get("hypothesis")))
+        lines.append("")
+
+        lines.extend(["### Phase 3 — Implementation", ""])
+        implementation = str(exp.get("implementation") or "").strip()
+        if implementation:
+            lines.append(implementation)
+        else:
+            lines.append("No implementation recorded.")
+        patch_lines = _render_patch(exp.get("patch_reference"))
+        if patch_lines:
+            lines.append("")
+            lines.extend(patch_lines)
+        lines.append("")
+
+        lines.extend(["### Phase 4 — Build, functionality and verification", ""])
+        verification = _load(exp.get("verification_result"))
+        functionality = _load(exp.get("functionality_result"))
+        if isinstance(functionality, dict) and functionality:
+            for side in ("baseline", "candidate"):
+                if functionality.get(side):
+                    lines.extend([f"**{side.capitalize()} functionality check:**", ""])
+                    lines.extend(_render_functionality(functionality[side]))
+                    lines.append("")
+        if isinstance(verification, dict):
+            if verification.get("comparison"):
+                comp = verification["comparison"]
+                accepted = comp.get("accepted")
+                lines.append(
+                    f"- **Comparison:** {'accepted' if accepted else 'rejected'} — "
+                    f"{_one_line(comp.get('reason') or '-')}"
+                )
+            candidate_func = verification.get("functionality")
+            if candidate_func:
+                lines.extend(["", "**Candidate functionality check:**", ""])
+                lines.extend(_render_functionality(candidate_func))
+            if verification.get("build_output"):
+                lines.extend(["", "**Build failed:**", ""])
+                lines.extend(_fenced(verification["build_output"], "text"))
+            if verification.get("test_output"):
+                lines.extend(["", "**Tests failed:**", ""])
+                lines.extend(_fenced(verification["test_output"], "text"))
+            if verification.get("candidate") is not None:
+                lines.extend(["", "**Candidate detection:**", ""])
+                lines.extend(_render_metrics(verification.get("candidate")))
+        else:
+            lines.append("No verification recorded.")
+        lines.append("")
+
+        lines.extend(["### Phase 5 — Decision", ""])
+        lines.append(f"- **Final state:** {exp.get('state') or '-'}")
+        lines.append(f"- **Decision:** {exp.get('decision') or '-'}")
+        lines.append(f"- **Reason:** {_one_line(exp.get('decision_reason') or '-')}")
+        lines.append("")
+
+        runs = oracle_runs.get(exp.get("id")) if exp.get("id") is not None else None
+        if runs:
+            lines.extend(_render_oracle_runs(runs))
+            lines.append("")
+
+    return "\n".join(lines).rstrip() + "\n"

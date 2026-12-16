@@ -559,3 +559,43 @@ def test_loop_reuses_single_worktree_across_experiments(tmp_path):
     # Only the persistent "build" worktree exists; no per-experiment worktrees left behind.
     assert [p.name for p in cfg.worktrees_dir.iterdir()] == ["build"]
     db.close()
+
+
+def test_format_experiments_markdown_includes_all_phases():
+    from mutagen_ice.report import format_experiments_markdown
+
+    db = Database(Path(":memory:"))
+    db.ensure_project("p", "/repo", "a" * 40)
+    exp_id = db.create_experiment("p", 1, "a" * 40)
+    db.update_experiment(
+        exp_id,
+        state="ACCEPTED",
+        exploration_result={"detected": True, "alerts": [A("Old")]},
+        hypothesis={"detection_trigger": "trigger", "hypothesis": "idea", "proposed_change": "fix"},
+        implementation="Changed `foo`.",
+        verification_result={"comparison": {"accepted": True, "reason": "no alerts"}, "candidate": {"detected": False, "alerts": []}},
+        functionality_result={"candidate": {"ok": True, "reason": "beacon checked in", "executed": True}},
+        decision="accepted",
+        decision_reason="no alerts",
+    )
+    db.record_oracle_run(exp_id, "b" * 40, "verification", {"detected": False, "alerts": []})
+    exps = db.experiment_records("p")
+    md = format_experiments_markdown(
+        "p", db.project("p"), exps, {e["id"]: db.oracle_runs(e["id"]) for e in exps}
+    )
+    assert "# Mutagen-ICE experiment history: p" in md
+    assert "## Overview" in md
+    for heading in (
+        "### Phase 1 — Exploration (baseline detection)",
+        "### Phase 2 — Analysis (hypothesis)",
+        "### Phase 3 — Implementation",
+        "### Phase 4 — Build, functionality and verification",
+        "### Phase 5 — Decision",
+        "### Oracle runs",
+    ):
+        assert heading in md
+    assert "**detection trigger:** trigger" in md
+    assert "Changed `foo`." in md
+    assert "no alerts" in md
+    assert "beacon checked in" in md
+    db.close()

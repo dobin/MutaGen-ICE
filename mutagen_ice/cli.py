@@ -4,6 +4,7 @@ import argparse
 import json
 import logging
 import sys
+from pathlib import Path
 
 from .config import load_config, register_project, resolve_config_path
 from .db import Database
@@ -11,7 +12,7 @@ from .gitmgr import GitManager
 from .opencode import OpenCodeDriver
 from .oracle import CommandOracle
 from .orchestrator import Orchestrator, RunAborted, run_step
-from .report import format_experiments_table
+from .report import format_experiments_markdown, format_experiments_table
 from .setup import delete_project, init_and_test, reset_project
 from .threat_intel import ThreatIntel
 
@@ -32,6 +33,11 @@ def main(argv: list[str] | None = None) -> int:
     h = sub.add_parser("history", help="print experiment history")
     h.add_argument("config")
     h.add_argument("--table", action="store_true", help="print an overview table instead of JSON lines")
+    e = sub.add_parser("export", help="export experiment phases to a Markdown file")
+    e.add_argument("config")
+    e.add_argument(
+        "-o", "--output", help="output Markdown file (default: <work_dir>/history.md)"
+    )
     i = sub.add_parser("init", help="set up working copy + git, then test build and exe")
     i.add_argument("config")
     d = sub.add_parser("delete", help="delete a project: registered config + work_dir (working copy, db)")
@@ -93,6 +99,18 @@ def main(argv: list[str] | None = None) -> int:
                 "FROM experiments WHERE project_id=? ORDER BY id", (cfg.project_id,)
             ):
                 print(json.dumps(dict(row)))
+        return 0
+
+    if args.cmd == "export":
+        experiments = db.experiment_records(cfg.project_id)
+        runs = {exp["id"]: db.oracle_runs(exp["id"]) for exp in experiments}
+        markdown = format_experiments_markdown(
+            cfg.project_id, db.project(cfg.project_id), experiments, runs
+        )
+        dest = Path(args.output) if args.output else cfg.work_dir / "history.md"
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text(markdown, encoding="utf-8")
+        print(dest)
         return 0
 
     git = GitManager(cfg.repo_path, cfg.worktrees_dir)

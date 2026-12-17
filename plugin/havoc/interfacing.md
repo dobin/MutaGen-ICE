@@ -1,0 +1,80 @@
+# Havoc teamserver API interaction notes
+
+Havoc's teamserver (Go/Gin + gorilla/websocket) exposes one operator WebSocket
+endpoint; there is no separate REST API. The GUI client and this plugin speak
+the same JSON "package" protocol.
+
+| Step | Endpoint / package | Auth |
+| --- | --- | --- |
+| Connect | `wss://<host>:<port>/havoc/` (TLS, self-signed by default) | WebSocket upgrade |
+| Login | Binary JSON package: `Head.Event = 0x1`, `Body.SubEvent = 0x3`, `Info = {User, Password}` | Password is `sha3_256(password).hexdigest()`; `Head.User` is the profile operator name |
+| Login result | `Event = 0x1`, `SubEvent = 0x1` (success) or `0x2` (error, `Info.Message`) | — |
+| Snapshot | Immediately after auth, server replays its event list and emits `Session.NewSession` (`Event=0x7, SubEvent=0x1`) for every active agent | — |
+| Session events | `Event=0x7`, `SubEvent=1` new session, `SubEvent=5` mark dead/alive (`Info.AgentID`, `Info.Marked`), `SubEvent=2` remove | — |
+| Build request | `Event=0x5` (Gate), `SubEvent=0x2` (Stageless), `Head.OneTime="true"`, `Info={AgentType:"Demon", Listener, Arch, Format, Config}` | Authenticated operator |
+| Build response | `Event=0x5`, `SubEvent=0x2`: console messages `{MessageType, Message}` then `{PayloadArray: base64, Format, FileName}` | — |
+
+## Login package
+
+```json
+{
+  "Head": {"Event": 1, "User": "5pider", "Time": "17/12/2026 20:00:00", "OneTime": ""},
+  "Body": {"SubEvent": 3, "Info": {"User": "5pider", "Password": "<sha3-256 hex>"}}
+}
+```
+
+The password hash matches the Havoc client's
+`QCryptographicHash::hash(password, SHA3_256).toHex()`. The server checks
+`Head.User` against the profile (`data/havoc.yaotl` default has `5pider` and
+`Neo`, both with `password1234`) and also logs `Info.User` in the chat event.
+Only one authenticated connection per username is allowed at a time
+(`User already exits` otherwise), so the plugin closes its socket after each
+functionality snapshot/wait cycle and the build tool waits briefly after
+closing.
+
+## Session summary
+
+`Session.NewSession` `Info` fields used by the plugin:
+`NameID` (agent hex ID), `Hostname`, `Username`, `DomainName`, `ExternalIP`,
+`InternalIP`, `ProcessName`, `ProcessPID`, `ProcessPPID`, `ProcessArch`,
+`OSVersion`, `OSArch`, `Elevated`, `Listener`, `SleepDelay`, `SleepJitter`,
+`FirstCallIn`, `LastCallIn`, `Active`. `Encryption` (`AESKey`/`AESIv`) is
+deliberately omitted from the returned summary. The server currently sets
+`Listener` to `"null"` in the new-session event; callback plugin users should
+not rely on it for filtering.
+
+## Build request
+
+The teamserver builds Demon from `<server-cwd>/payloads/Demon`, using the
+profile's `Server.Build` compiler paths (`x86_64-w64-mingw32-gcc`, `nasm`). It
+embeds the listener's HTTP/HTTPS configuration and Demon config bytes from the
+`Config` JSON. `agent_compile.py` sends the same config object as the client's
+payload dialog (`Sleep`, `Jitter`, `Indirect Syscall`, `Sleep Technique`,
+`Sleep Jmp Gadget`, `Stack Duplication`, `Proxy Loading`, `Amsi/Etw Patch`,
+and the nested `Injection` object with `Alloc`, `Execute`, `Spawn64`, `Spawn32`).
+
+Example build package:
+
+```json
+{
+  "Head": {"Event": 5, "User": "5pider", "Time": "...", "OneTime": "true"},
+  "Body": {
+    "SubEvent": 2,
+    "Info": {
+      "AgentType": "Demon",
+      "Listener": "testing",
+      "Arch": "x64",
+      "Format": "Windows Exe",
+      "Config": "{\"Sleep\":\"2\",\"Jitter\":\"0\",...}"
+    }
+  }
+}
+```
+
+Before sending the request, `agent_compile.py` verifies the listener from the
+server's replayed `Listener.Add` event (`Event=0x2, SubEvent=0x1`) and requires
+its `Status` to be `Online`. For MutaGen-ICE candidate builds, `--source`
+syncs the worktree's `payloads/Demon` into the running teamserver's
+`payloads/Demon` directory and restores the original tree after the build; the
+server-side `utils.GetTeamserverPath()` uses its process cwd for the source
+path, hence the sync is required for source edits to be compiled.

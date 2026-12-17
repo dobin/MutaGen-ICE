@@ -1,0 +1,62 @@
+{
+  "project_id": "havoc",
+
+  "source_path": "/home/dobin/repos/Havoc",
+  "repo_path": "/home/dobin/repos/Mutagen-ICE/.mutagen/havoc/repo",
+  "work_dir": "/home/dobin/repos/Mutagen-ICE/.mutagen/havoc",
+
+  "build_command": [
+    "/home/dobin/repos/Mutagen-ICE/plugin/havoc/agent_compile.py",
+    "--root", "/home/dobin/repos/Havoc",
+    "--source", ".",
+    "--listener", "testing",
+    "--host", "127.0.0.1",
+    "--port", "40056",
+    "--username", "5pider",
+    "--password", "password1234",
+    "--out", "dist/demon.x64.exe",
+    "--timeout", "300"
+  ],
+  "exe_path": "dist/demon.x64.exe",
+
+  "oracle_command": [
+    "python3", "/home/dobin/repos/detonate.py",
+    "--file", "{exe}",
+    "--server", "http://windev.lan:8080",
+    "--json"
+  ],
+
+  "functionality_check": {
+    "enabled": true,
+    "droppath": "C:\\rededr\\data",
+    "runtime_s": 10,
+    "timeout_s": 120,
+    "require_callback": true,
+    "callback": {
+      "type": "havoc",
+      "timeout_s": 60,
+      "poll_interval_s": 1,
+      "host": "127.0.0.1",
+      "port": 40056,
+      "path": "/havoc/",
+      "username": "5pider",
+      "password": "password1234",
+      "verify_tls": false
+    }
+  },
+
+  "base_ref": "HEAD",
+  "max_iterations": 5,
+  "analyst_agent": "analyst",
+  "implementer_agent": "implementer",
+
+  "copy_exclude": [
+    ".git", "Build", "Modules", "data", "loot",
+    "*.db", "*.cert", "*.key", "havoc", "demon.x64.exe",
+    "x64", "Debug", "Release", "*.user", "dist",
+    "__pycache__", "*.pyc", "*.pyo", ".pytest_cache", "*.log"
+  ],
+
+  "threat_intel": true,
+  "threat_intel_url": "https://defendersearch.r00ted.ch/api/threat"
+}

@@ -1,0 +1,102 @@
+# mythic-xenon
+
+Mythic integration plugin for MutaGen-ICE, targeting the **Xenon** agent with
+the **httpx** C2 profile.
+
+## Contents
+
+| File | Purpose |
+| --- | --- |
+| `callback.py` | `mythic-xenon` / `mythic` callback plugin: queries Mythic's Hasura GraphQL API and detects new callbacks/sessions for `functionality_check`. |
+| `build_mythic_payload.py` | Builds a Xenon (httpx) payload through the Mythic REST/GraphQL API, polls until the build finishes, and optionally downloads the resulting exe/dll/shellcode. |
+| `agent_compile.py` | Entry-point wrapper around `build_mythic_payload.py` (same role as AdaptixC2's `agent_compile.py`). |
+| `config.json` | Example MutaGen-ICE project config using the running Mythic/Xenon install. |
+| `interfacing.md` | Notes about the Mythic API endpoints used. |
+
+## Build tool
+
+```bash
+plugin/mythic-xenon/build_mythic_payload.py \
+  --config /home/dobin/Downloads/agent_config.json \
+  --callback-domain http://192.168.88.13:82 \
+  --out dist/xenon_httpx.exe
+```
+
+Credentials default to `MYTHIC_ADMIN_USER`, `MYTHIC_ADMIN_PASSWORD`, and
+`HASURA_SECRET` from the environment, falling back to `~/repos/mythic/.env`
+(or `--env-file` / `MYTHIC_ENV_FILE`).
+
+Useful options:
+
+```bash
+plugin/mythic-xenon/build_mythic_payload.py --help
+plugin/mythic-xenon/build_mythic_payload.py \
+  --config /home/dobin/Downloads/agent_config.json \
+  --callback-domain http://192.168.88.13:82 \
+  --output-type shellcode \
+  --commands whoami,ls,download \
+  --filename xenon_shellcode \
+  --out dist/xenon_httpx.bin
+```
+
+The `--config` file must be a single httpx agent variation with top-level
+`name`, `get`, and `post` keys (for example `~/Downloads/agent_config.json`).
+Do not pass `httpx/c2_code/config.json` or `agent_configs.json`.
+
+### Building modified Xenon source
+
+For MutaGen-ICE experiments, pass the worktree's Xenon `agent_code` tree with
+`--source`. The tool copies it into the host-mounted Mythic service directory
+during the build and restores the original directory afterwards:
+
+```bash
+plugin/mythic-xenon/agent_compile.py \
+  --source xenon/agent_code \
+  --install-dir /home/dobin/repos/mythic/InstalledServices/xenon/xenon/agent_code \
+  --config /home/dobin/Downloads/agent_config.json \
+  --callback-domain http://192.168.88.13:82 \
+  --out dist/xenon_httpx.exe
+```
+
+Use `--keep-source` to leave the synced source in place instead of restoring
+it. When `--source` is omitted, the existing Mythic service source is used.
+
+## Callback plugin
+
+`functionality_check.callback` options:
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `type` | — | `mythic-xenon` (or alias `mythic`). |
+| `hasura_url` | `http://127.0.0.1:8080/v1/graphql` | Mythic Hasura GraphQL endpoint. |
+| `hasura_secret` | `HASURA_SECRET` / `~/repos/mythic/.env` | Hasura admin secret (`x-hasura-admin-secret`). |
+| `base_url` | `https://127.0.0.1:7443` | Mythic API URL (accepted for config compatibility). |
+| `verify_tls` | `false` | Verify TLS certs when Hasura is HTTPS. |
+| `request_timeout_s` | `10` | Per-request timeout. |
+| `operation_id` | unset | Optional Mythic operation ID filter. |
+| `payload_type` | unset (`xenon` in example config) | Optional payload type filter. |
+| `timeout_s` | `30` | How long to wait for a new callback. |
+| `poll_interval_s` | `1` | Polling interval. |
+
+The plugin never queries crypto key columns; returned callback dictionaries
+only contain identity/telemetry fields plus `payload_uuid` and `payload_type`.
+
+## Example config
+
+`config.json` uses:
+- source: `/home/dobin/repos/mythic/InstalledServices/xenon/xenon/agent_code`
+- work tree (isolated from other projects): `.mutagen/mythic-xenon/`
+- build: `plugin/mythic-xenon/agent_compile.py` with `--source .`
+- output: `dist/xenon_httpx.exe`
+- callback detection: `type: "mythic-xenon"`, `payload_type: "xenon"`
+
+The worktree's `agent_code` directory is synced to Mythic's mounted Xenon
+service directory for each build and restored afterwards, so source edits made
+by the implementer agent are what gets compiled into each candidate payload.
+
+Run with:
+
+```bash
+python -m mutagen_ice.cli init plugin/mythic-xenon/config.json
+python -m mutagen_ice.cli run plugin/mythic-xenon/config.json
+```

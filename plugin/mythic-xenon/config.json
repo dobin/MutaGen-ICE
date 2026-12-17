@@ -1,0 +1,56 @@
+{
+  "project_id": "mythic_xenon_verify",
+
+  "source_path": "/home/dobin/repos/mythic/InstalledServices/xenon/xenon/agent_code",
+  "repo_path": "/home/dobin/repos/Mutagen-ICE/.mutagen/mythic-xenon/repo",
+  "work_dir": "/home/dobin/repos/Mutagen-ICE/.mutagen/mythic-xenon",
+
+  "build_command": [
+    "/home/dobin/repos/Mutagen-ICE/plugin/mythic-xenon/agent_compile.py",
+    "--config", "/home/dobin/Downloads/agent_config.json",
+    "--callback-domain", "http://192.168.88.13:82",
+    "--source", ".",
+    "--install-dir", "/home/dobin/repos/mythic/InstalledServices/xenon/xenon/agent_code",
+    "--out", "dist/xenon_httpx.exe",
+    "--timeout", "300"
+  ],
+  "exe_path": "dist/xenon_httpx.exe",
+
+  "oracle_command": [
+    "python3", "/home/dobin/repos/detonate.py",
+    "--file", "{exe}",
+    "--server", "http://windev.lan:8080",
+    "--json"
+  ],
+
+  "functionality_check": {
+    "enabled": true,
+    "droppath": "C:\\rededr\\data",
+    "runtime_s": 10,
+    "timeout_s": 120,
+    "require_callback": true,
+    "callback": {
+      "type": "mythic-xenon",
+      "timeout_s": 60,
+      "poll_interval_s": 1,
+      "base_url": "https://127.0.0.1:7443",
+      "hasura_url": "http://127.0.0.1:8080/v1/graphql",
+      "verify_tls": false,
+      "payload_type": "xenon"
+    }
+  },
+
+  "base_ref": "HEAD",
+  "max_iterations": 5,
+  "analyst_agent": "analyst",
+  "implementer_agent": "implementer",
+
+  "copy_exclude": [
+    ".git", ".vs", "x64", "Debug", "Release", "*.user",
+    "dist", "__pycache__", "*.pyc", "*.pyo", ".pytest_cache",
+    "*.log"
+  ],
+
+  "threat_intel": true,
+  "threat_intel_url": "https://defendersearch.r00ted.ch/api/threat"
+}

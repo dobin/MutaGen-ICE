@@ -1,0 +1,62 @@
+{
+  "project_id": "mythic_nomadx_verify",
+
+  "source_path": "/home/dobin/repos/NomadX",
+  "repo_path": "/home/dobin/repos/Mutagen-ICE/.mutagen/mythic-nomadx/repo",
+  "work_dir": "/home/dobin/repos/Mutagen-ICE/.mutagen/mythic-nomadx",
+
+  "build_command": [
+    "/home/dobin/repos/Mutagen-ICE/plugin/mythic-nomadx/agent_compile.py",
+    "--source", ".",
+    "--install-dir", "/home/dobin/repos/mythic/InstalledServices/nomadx",
+    "--callback-host", "http://192.168.88.13",
+    "--callback-port", "80",
+    "--callback-interval", "2",
+    "--callback-jitter", "23",
+    "--no-use-direct-syscalls",
+    "--syscall-mode", "none",
+    "--pe-company", "Test",
+    "--pe-product", "Test",
+    "--out", "dist/nomadx.exe",
+    "--timeout", "300"
+  ],
+  "exe_path": "dist/nomadx.exe",
+
+  "oracle_command": [
+    "python3", "/home/dobin/repos/detonate.py",
+    "--file", "{exe}",
+    "--server", "http://windev.lan:8080",
+    "--json"
+  ],
+
+  "functionality_check": {
+    "enabled": true,
+    "droppath": "C:\\rededr\\data",
+    "runtime_s": 10,
+    "timeout_s": 120,
+    "require_callback": true,
+    "callback": {
+      "type": "mythic-nomadx",
+      "timeout_s": 60,
+      "poll_interval_s": 1,
+      "base_url": "https://127.0.0.1:7443",
+      "hasura_url": "http://127.0.0.1:8080/v1/graphql",
+      "verify_tls": false,
+      "payload_type": "nomadx"
+    }
+  },
+
+  "base_ref": "HEAD",
+  "max_iterations": 5,
+  "analyst_agent": "analyst",
+  "implementer_agent": "implementer",
+
+  "copy_exclude": [
+    ".git", ".vs", ".venv", ".zig-cache", "x64", "Debug", "Release",
+    "*.user", "dist", "__pycache__", "*.pyc", "*.pyo", ".pytest_cache",
+    "*.log"
+  ],
+
+  "threat_intel": true,
+  "threat_intel_url": "https://defendersearch.r00ted.ch/api/threat"
+}

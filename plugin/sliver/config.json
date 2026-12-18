@@ -4,6 +4,8 @@
   "repo_path": "/home/dobin/repos/sliver",
   "work_dir": "/home/dobin/repos/Mutagen-ICE/.mutagen/sliver",
 
+  "agent_timeout_s": 3600,
+
   "build_command": [
     "/home/dobin/repos/Mutagen-ICE/plugin/sliver/agent_compile.py",
     "--root", ".",

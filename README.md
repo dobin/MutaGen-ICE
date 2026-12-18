@@ -14,6 +14,8 @@ Available plugins:
 * Havoc
 * Mythic with Xenon
 * Mythic with Nomad-X
+* Sliver
+* Metasploit
 
 
 ## Requirements
@@ -72,15 +74,15 @@ It may need to code a bit. And require the admin credentials of the C2. That's o
 Make sure that everything works as intended (C2 server, beacon, compile, and properly
 configured DetonatorAgent server) before creating the config. 
 
-We now have a `config_c2.json`. 
+We now have a `plugin/c2/config.json`. 
 
 
 ## Run it
 
-Initialize the project with the `config_c2.json`. This will show if it works:
+Initialize the project with the `plugin/c2/config.json`. This will show if it works:
 
 ```
-python -m mutagen_ice.cli init config.json
+python -m mutagen_ice.cli init plugin/c2/config.json
 ```
 
 This copies your sources into a working copy under `<work_dir>/repo`, initializes git if needed, and builds the persistent worktree to verify that the executable and tests are produced (and to warm the build cache). 
@@ -88,7 +90,7 @@ This copies your sources into a working copy under `<work_dir>/repo`, initialize
 Once initialization succeeds, start the optimization loop:
 
 ```
-python -m mutagen_ice.cli run config.json
+python -m mutagen_ice.cli run plugin/c2/config.json
 ```
 
 It will exit once it achieved its goal with the working source in git.

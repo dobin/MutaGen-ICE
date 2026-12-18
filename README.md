@@ -9,7 +9,14 @@ best commit -> oracle (exploration) -> analyst hypothesis -> implementer in git 
 
 This is optimized for Defender/MDE. It works with basically all other EDRs (with DetonatorAgent support). 
 
-For LLM I currently recommend DeepSeek V4.1 Flash 1017 / 1214. 
+Available plugins:
+* AdaptixC2
+* Havoc
+* Mythic with Xenon
+* Mythic with Nomad-X
+
+
+## Requirements
 
 For this to run, you need a specific setup: 
 * A Windows VM with 
@@ -20,9 +27,9 @@ For this to run, you need a specific setup:
   * your C2 framework server
   * a way to compile your C2 framework beacon
   * [optional] a way to get notified on incoming C2 connections
+For LLM I currently recommend DeepSeek V4.1 Flash 1017 / 1214. 
 
 Use freshly installed dedicated VMs as a lab setup. 
-
 
 ## Setup
 
@@ -99,11 +106,6 @@ todo
 
 
 ## C2 Plugins
-
-* AdaptixC2
-* Havoc
-* Mythic with Xenon
-* Mythic with Nomad-X
 
 See [plugin/](https://github.com/dobin/MutaGen-ICE/tree/master/plugin)
 

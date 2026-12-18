@@ -1,0 +1,55 @@
+{
+  "project_id": "sliver",
+
+  "repo_path": "/home/dobin/repos/sliver",
+  "work_dir": "/home/dobin/repos/Mutagen-ICE/.mutagen/sliver",
+
+  "build_command": [
+    "/home/dobin/repos/Mutagen-ICE/plugin/sliver/agent_compile.py",
+    "--root", ".",
+    "--config", "/home/dobin/.sliver-client/configs/mutagen.cfg",
+    "--assets-dir", "/home/dobin/repos/sliver/server/assets/fs",
+    "--http", "192.168.88.13:8080?force-http=true",
+    "--os", "windows",
+    "--arch", "amd64",
+    "--seconds", "5",
+    "--jitter", "30",
+    "--out", "dist/beacon.exe"
+  ],
+  "exe_path": "dist/beacon.exe",
+
+  "oracle_command": [
+    "python3", "/home/dobin/repos/detonate.py",
+    "--file", "{exe}",
+    "--server", "http://windev.lan:8080",
+    "--json"
+  ],
+
+  "functionality_check": {
+    "enabled": true,
+    "droppath": "C:\\rededr\\data",
+    "runtime_s": 10,
+    "timeout_s": 120,
+    "require_callback": true,
+    "callback": {
+      "type": "sliver",
+      "timeout_s": 60,
+      "poll_interval_s": 1,
+      "client_binary": "/home/dobin/repos/sliver/sliver-client",
+      "config": "/home/dobin/.sliver-client/configs/mutagen.cfg"
+    }
+  },
+
+  "base_ref": "HEAD",
+  "max_iterations": 5,
+  "analyst_agent": "analyst",
+  "implementer_agent": "implementer",
+
+  "copy_exclude": [
+    ".git", "dist", ".gocache", ".gomodcache", "__pycache__",
+    "*.pyc", "*.log"
+  ],
+
+  "threat_intel": true,
+  "threat_intel_url": "https://defendersearch.r00ted.ch/api/threat"
+}

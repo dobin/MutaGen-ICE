@@ -1,129 +1,26 @@
-# Mutagen-ICE experiment history: mythic_xenon_verify
+# Mythic — Xenon HTTPX Beacon — Defender Evasion Report
 
-- **Project:** `mythic_xenon_verify`
-- **Repository:** `/home/dobin/repos/Mutagen-ICE/.mutagen/mythic-xenon/repo`
-- **Original commit:** `33e9561616fef8839924e07cedf8f0845457b23d`
-- **Best commit:** `33e9561616fef8839924e07cedf8f0845457b23d`
-- **Last updated:** 2026-12-17 11:23:41
+**C2 framework:** Mythic with the Xenon agent (`xenon_httpx.exe`, x64)
+**Target:** Microsoft Defender Antivirus / MDE on Windows 11 (DetonatorAgent oracle)
+**Lab period:** 17 December 2026, Defender signature 1.467.24.0
+**Result:** ✅ **Already undetected at baseline** — no iterations or source changes needed
 
-## Overview
+## Summary
 
-| Iter | State | Decision | Base | Candidate | Hypothesis | Reason |
-| --- | --- | --- | --- | --- | --- | --- |
-| 1 | DONE | goal_achieved | `33e9561616fe` | `-` | - | baseline is undetected: no alerts, goal already achieved |
+The default Mythic Xenon HTTPX beacon was detonated once with the same oracle and functionality check used for every other C2. Defender produced **no alerts**, the process started normally, and the beacon checked in to the Mythic server as a new callback. Because the baseline already met the goal (undetected), Mutagen-ICE stopped immediately without invoking the analyst or implementer.
 
-## Experiment 1 — GOAL_ACHIEVED
+This does not mean Xenon is universally undetected; it means that in this specific lab configuration, with Defender signature 1.467.24.0 and the default Xenon HTTPX build, no signature or ML verdict fired.
 
-- **Created:** 2026-12-17 11:23:41
-- **State:** DONE
-- **Base commit:** `33e9561616fef8839924e07cedf8f0845457b23d`
-- **Candidate commit:** `-`
-- **Decision:** goal_achieved
-- **Decision reason:** baseline is undetected: no alerts, goal already achieved
+## Iterations
 
-### Phase 1 — Exploration (baseline detection)
+| Iter | Defender detection string | Detection trigger summary | Analysis (short) | Hypothesis (short) |
+| --- | --- | --- | --- | --- |
+| 1 (baseline check) | — (no detection) | No detection triggered at file write, launch, or runtime | Detonation returned `detected: false`, 0 alerts, execution started, and the functionality check received Mythic Xenon callback 3. Nothing in the default build matched Defender's signatures or ML profile in this environment. | None needed — the goal is already achieved, so no code change was made. |
 
-- **Summary:** detected=False, 0 alert(s)
-- **Status:** ok
-- **Detected:** False
-- **Alerts:** 0
-- **Runtime:** 10
-- **Execution started:** True
+## Walkthrough
 
-<details><summary>Raw metrics</summary>
+### Chapter 1 — Baseline exploration
 
-```json
-{
-  "file": "/home/dobin/repos/Mutagen-ICE/.mutagen/mythic-xenon/worktrees/build/dist/xenon_httpx.exe",
-  "dropPath": "",
-  "droppedFileName": "99kr_xenon_httpx.exe",
-  "executionMode": "exec",
-  "runtime": 10,
-  "server": "http://windev.lan:8080",
-  "status": "ok",
-  "pid": 8064,
-  "detectionStage": null,
-  "executionStarted": true,
-  "detectionEvidence": null,
-  "nativeErrorCode": null,
-  "message": null,
-  "alerts": [],
-  "detected": false,
-  "monitoringEnabled": true,
-  "warnings": [],
-  "error": null,
-  "alert_count": 0,
-  "correctness_passed": true
-}
-```
+The unmodified Xenon HTTPX executable was built and detonated through the oracle. Defender monitored the write, launch and execution phases and reported zero alerts. A separate functionality run from the Defender-excluded directory confirmed execution started and the beacon established callback `3` with the Mythic server.
 
-</details>
-
-### Phase 2 — Analysis (hypothesis)
-
-No hypothesis recorded.
-
-### Phase 3 — Implementation
-
-No implementation recorded.
-
-### Phase 4 — Build, functionality and verification
-
-**Baseline functionality check:**
-
-- **Result:** OK — program executed and Mythic Xenon callback 3 checked in
-- **Executed:** True
-- **Callback received:** True
-- **Callback:** id=3, pid=5744
-- **Raw output:** `/home/dobin/repos/Mutagen-ICE/.mutagen/mythic-xenon/artifacts/functionality_33e9561616fe_exploration.txt`
-
-No verification recorded.
-
-### Phase 5 — Decision
-
-- **Final state:** DONE
-- **Decision:** goal_achieved
-- **Reason:** baseline is undetected: no alerts, goal already achieved
-
-### Oracle runs
-
-#### exploration — `33e9561616fe`
-
-- **Recorded:** 2026-12-17 11:24:45
-- **Raw output:** `/home/dobin/repos/Mutagen-ICE/.mutagen/mythic-xenon/artifacts/oracle_33e9561616fe_exploration.txt`
-
-- **Summary:** detected=False, 0 alert(s)
-- **Status:** ok
-- **Detected:** False
-- **Alerts:** 0
-- **Runtime:** 10
-- **Execution started:** True
-
-<details><summary>Raw metrics</summary>
-
-```json
-{
-  "file": "/home/dobin/repos/Mutagen-ICE/.mutagen/mythic-xenon/worktrees/build/dist/xenon_httpx.exe",
-  "dropPath": "",
-  "droppedFileName": "99kr_xenon_httpx.exe",
-  "executionMode": "exec",
-  "runtime": 10,
-  "server": "http://windev.lan:8080",
-  "status": "ok",
-  "pid": 8064,
-  "detectionStage": null,
-  "executionStarted": true,
-  "detectionEvidence": null,
-  "nativeErrorCode": null,
-  "message": null,
-  "alerts": [],
-  "detected": false,
-  "monitoringEnabled": true,
-  "warnings": [],
-  "error": null,
-  "alert_count": 0,
-  "correctness_passed": true
-}
-```
-
-</details>
+Because the goal of the loop is an undetected, functional beacon, the run ended with decision `goal_achieved`. There are no bypass iterations to describe: no source code was modified, and the original commit remains the best commit.

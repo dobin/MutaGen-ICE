@@ -71,6 +71,21 @@ def _hypothesis(experiment: dict) -> dict | None:
     return value if isinstance(value, dict) else None
 
 
+def detection_string(metrics: Any) -> str:
+    """Alert title(s) from a DetonatorAgent result, e.g. the Defender threat name."""
+    metrics = _load(metrics)
+    if not isinstance(metrics, dict):
+        return "-"
+    if metrics.get("error"):
+        return f"error: {_one_line(metrics['error'])}"
+    titles: list[str] = []
+    for alert in _alerts(metrics):
+        title = alert.get("title") or alert.get("category") or alert.get("source")
+        if title and str(title) not in titles:
+            titles.append(str(title))
+    return ", ".join(titles) if titles else "-"
+
+
 def _detection_trigger_cell(experiment: dict) -> str:
     hyp = _hypothesis(experiment)
     if not hyp:
@@ -280,9 +295,6 @@ def _render_metrics(metrics: Any) -> list[str]:
                 if family or name:
                     bits.append(f"threat: {_one_line(' / '.join(x for x in (name, family) if x))}")
             lines.append(f"  - **{_one_line(title)}**" + (f" — {', '.join(bits)}" if bits else ""))
-    lines.extend(["", "<details><summary>Raw metrics</summary>", ""])
-    lines.extend(_fenced(json.dumps(metrics, indent=2, default=str), "json"))
-    lines.extend(["", "</details>"])
     return lines
 
 
@@ -413,8 +425,8 @@ def format_experiments_markdown(
         [
             "## Overview",
             "",
-            "| Iter | State | Decision | Base | Candidate | Hypothesis | Reason |",
-            "| --- | --- | --- | --- | --- | --- | --- |",
+            "| Iter | Defender detection string | Trigger | Hypothesis | Reason |",
+            "| --- | --- | --- | --- | --- |",
         ]
     )
     for exp in experiments:
@@ -423,10 +435,8 @@ def format_experiments_markdown(
             + " | ".join(
                 [
                     _md_cell(exp.get("iteration")),
-                    _md_cell(exp.get("state") or "-"),
-                    _md_cell(exp.get("decision") or "-"),
-                    f"`{_short_sha(exp.get('base_commit'))}`",
-                    f"`{_short_sha(exp.get('candidate_commit'))}`",
+                    _md_cell(detection_string(exp.get("exploration_result"))),
+                    _md_cell(_detection_trigger_cell(exp)),
                     _md_cell(_hypothesis_cell(exp)),
                     _md_cell(exp.get("decision_reason") or "-"),
                 ]

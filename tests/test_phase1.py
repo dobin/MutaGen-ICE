@@ -585,6 +585,10 @@ def test_format_experiments_markdown_includes_all_phases():
     )
     assert "# Mutagen-ICE experiment history: p" in md
     assert "## Overview" in md
+    assert "| Iter | Defender detection string | Trigger | Hypothesis | Reason |" in md
+    assert "| 1 | Old | trigger | idea | no alerts |" in md
+    assert "| Iter | State | Decision | Base | Candidate | Hypothesis | Reason |" not in md
+    assert "Raw metrics" not in md
     for heading in (
         "### Phase 1 — Exploration (baseline detection)",
         "### Phase 2 — Analysis (hypothesis)",

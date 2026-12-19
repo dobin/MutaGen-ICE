@@ -67,6 +67,29 @@ def test_metasploit_callback_registered_and_example_config_loads():
     assert parsed.out == "tmp/msf_http_8888.exe"
 
 
+def test_metasploit_staged_example_config_loads():
+    cfg = load_config(PLUGIN_DIR / "config_staged.json")
+    assert cfg.project_id == "metasploit_staged"
+    assert cfg.source_path == Path("/home/dobin/repos/metasploit-framework")
+    assert cfg.repo_path == Path("/home/dobin/repos/Mutagen-ICE/.mutagen/metasploit_staged/repo")
+    assert cfg.work_dir == Path("/home/dobin/repos/Mutagen-ICE/.mutagen/metasploit_staged")
+    assert cfg.exe_path == "tmp/msf_http_8888.exe"
+    assert cfg.build_command and cfg.build_command[0].endswith("agent_compile.py")
+    check = cfg.functionality_check
+    assert check is not None and check.callback is not None
+    assert check.callback.type == "metasploit"
+    assert check.callback.options["port"] == 55552
+
+    module = _load_agent_compile()
+    parsed = module.parse_args(cfg.build_command[1:])
+    assert parsed.root == "."
+    assert parsed.payload == "windows/x64/meterpreter/reverse_http"
+    assert parsed.lhost == "192.168.88.13"
+    assert parsed.lport == 8888
+    assert parsed.format == "exe"
+    assert parsed.out == "tmp/msf_http_8888.exe"
+
+
 def test_metasploit_msgpack_codec_roundtrip():
     module = _callback_module()
     values = [

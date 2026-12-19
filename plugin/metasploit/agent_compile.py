@@ -28,9 +28,6 @@ import subprocess
 import sys
 from pathlib import Path
 
-DEFAULT_PAYLOAD = "windows/x64/meterpreter_reverse_http"
-DEFAULT_FORMAT = "exe"
-
 
 def info(message: str) -> None:
     print(message, file=sys.stderr)
@@ -109,10 +106,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument("--root", metavar="DIR", default=None, help="candidate metasploit-framework source tree (default: .)")
     parser.add_argument("--ruby", metavar="BIN", default=None, help="Ruby interpreter (default: pinned .ruby-version / PATH)")
-    parser.add_argument("-p", "--payload", default=DEFAULT_PAYLOAD, help=f"payload module (default: {DEFAULT_PAYLOAD})")
+    parser.add_argument("-p", "--payload", required=True, help="payload module")
     parser.add_argument("--lhost", default=None, help="LHOST datastore option")
     parser.add_argument("--lport", type=int, default=None, help="LPORT datastore option")
-    parser.add_argument("-f", "--format", default=DEFAULT_FORMAT, help=f"output format (default: {DEFAULT_FORMAT})")
+    parser.add_argument("-f", "--format", required=True, help="output format")
     parser.add_argument("-o", "--out", required=True, help="output payload path")
     parser.add_argument("-e", "--encoder", default=None, help="encoder module passed to msfvenom")
     parser.add_argument("-i", "--iterations", type=int, default=None, help="encoder iterations")

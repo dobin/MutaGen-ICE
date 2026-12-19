@@ -12,6 +12,7 @@ Metasploit Framework integration plugin for MutaGen-ICE, targeting a
 | `callback.py` | `metasploit` callback plugin: authenticates to the running msfconsole's `msgrpc` plugin over HTTP MessagePack RPC and polls `session.list` for `functionality_check`. |
 | `msgpack_codec.py` | Standard-library-only MessagePack encoder/decoder for the Metasploit RPC wire format. |
 | `config.json` | Example MutaGen-ICE project config for `~/repos/metasploit-framework`, `windows/x64/meterpreter_reverse_http` (stageless) on `192.168.88.13:8888`, and `msgrpc` on `127.0.0.1:55552`. |
+| `config_staged.json` | Same example using the staged payload `windows/x64/meterpreter/reverse_http` in a separate `.mutagen/metasploit_staged/` work tree. |
 | `interfacing.md` | Notes on the `msgrpc` RPC protocol and payload generation. |
 
 ## Build tool
@@ -124,19 +125,34 @@ safe session summary fields (`type`, `tunnel_local`, `tunnel_peer`,
 
 ## Example config
 
-`config.json` uses:
+`agent_compile.py` requires `--payload` and `--format`; the example configs
+supply them explicitly.
+
+`config.json` (stageless) uses:
 - source: `/home/dobin/repos/metasploit-framework` (copied to `.mutagen/metasploit/repo`),
 - work tree: `.mutagen/metasploit/`,
 - build: `plugin/metasploit/agent_compile.py --root .` with
   `windows/x64/meterpreter_reverse_http`, `LHOST=192.168.88.13`, `LPORT=8888`,
+  format `exe`,
 - output: `tmp/msf_http_8888.exe` (ignored by metasploit-framework's `.gitignore`),
 - callback detection: `type: "metasploit"` on `127.0.0.1:55552` (`msgrpc`).
+
+`config_staged.json` uses the staged payload
+`windows/x64/meterpreter/reverse_http` and a separate work tree
+(`.mutagen/metasploit_staged/`, `project_id: "metasploit_staged"`). The
+handler must then use the matching staged payload name; the handler serves the
+second-stage Meterpreter DLL from its own framework's `metasploit-payloads`
+binaries.
 
 Run with:
 
 ```bash
 python -m mutagen_ice.cli init plugin/metasploit/config.json
 python -m mutagen_ice.cli run plugin/metasploit/config.json
+
+# or the staged variant
+python -m mutagen_ice.cli init plugin/metasploit/config_staged.json
+python -m mutagen_ice.cli run plugin/metasploit/config_staged.json
 ```
 
 See `tests/test_metasploit.py` for unit coverage and `interfacing.md` for the

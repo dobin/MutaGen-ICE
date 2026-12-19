@@ -29,9 +29,12 @@ needed from the handler. The running handler must use the matching stageless
 payload name, `windows/x64/meterpreter_reverse_http`.
 
 For comparison, the staged payload `windows/x64/meterpreter/reverse_http`
-generates only the HTTP stager (~7.7 KB PE, ~700-900 bytes payload); it phones
-home to the handler, which serves the Meterpreter stage DLL from the handler
-framework's `metasploit-payloads` binaries.
+(used by `config_staged.json`) generates only the HTTP stager (~7.7 KB PE,
+~700-900 bytes payload); it phones home to the handler, which serves the
+Meterpreter stage DLL from the handler framework's `metasploit-payloads`
+binaries. That config uses its own `metasploit_staged` project/work tree and
+requires the handler to use the staged payload name
+`windows/x64/meterpreter/reverse_http`.
 
 ## Callback detection: msgrpc MessagePack RPC
 

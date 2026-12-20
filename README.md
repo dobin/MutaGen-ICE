@@ -31,6 +31,7 @@ For this to run, you need a specific setup:
   * your C2 framework server
   * a way to compile your C2 framework beacon
   * [optional] a way to get notified on incoming C2 connections
+
 For LLM I currently recommend DeepSeek V4.1 Flash 1017 / 1214. 
 
 Use freshly installed dedicated VMs as a lab setup. 

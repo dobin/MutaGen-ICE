@@ -34,6 +34,37 @@ class FunctionalityCheckConfig:
 
 
 @dataclass
+class C2Scenario:
+    """One C2 scenario (e.g. start a program or inject into a process).
+
+    ``commands`` are C2 agent commands sent through the callback plugin.
+    """
+
+    name: str
+    commands: list[str] = field(default_factory=list)
+    description: str = ""
+    enabled: bool = True
+    timeout_s: float = 30.0
+    wait_for_result: bool = True
+    expect_contains: list[str] = field(default_factory=list)
+    expect_regex: str | None = None
+
+
+@dataclass
+class C2ScenariosConfig:
+    """Configuration for post-run C2 scenarios."""
+
+    enabled: bool = True
+    scenarios: list[C2Scenario] = field(default_factory=list)
+    command: list[str] | None = None  # detonation command; None derives from oracle_command
+    droppath: str | None = None
+    runtime_s: int | None = None
+    timeout_s: int = 180
+    callback_timeout_s: float | None = None
+    callback: CallbackConfig | None = None
+
+
+@dataclass
 class Config:
     project_id: str
     repo_path: Path
@@ -59,6 +90,7 @@ class Config:
     threat_intel_url: str = "https://defendersearch.r00ted.ch/api/threat"
     threat_intel_timeout_s: float = 10.0
     functionality_check: FunctionalityCheckConfig | None = None
+    c2_scenarios: C2ScenariosConfig | None = None
 
     @property
     def db_path(self) -> Path:
@@ -194,6 +226,203 @@ def parse_functionality_check(raw) -> FunctionalityCheckConfig | None:
     )
 
 
+_C2_SCENARIO_KEYS = {
+    "name", "description", "enabled", "commands", "agent_commands", "timeout_s",
+    "wait_for_result", "expect_contains", "expect_regex",
+}
+_C2_SCENARIOS_KEYS = {
+    "enabled", "scenarios", "command", "droppath", "runtime_s", "runtime",
+    "timeout_s", "callback_timeout_s", "callback",
+}
+
+
+def _string_list(value, field_name: str, *, allow_string: bool = False) -> list[str]:
+    if allow_string and isinstance(value, str):
+        return [value]
+    if not isinstance(value, list) or not all(isinstance(x, str) for x in value):
+        expected = "a string or a list of strings" if allow_string else "a list of strings"
+        raise ValueError(f"{field_name} must be {expected}")
+    return list(value)
+
+
+def _command_list(value, field_name: str) -> list[str]:
+    if not isinstance(value, list) or not value or not all(isinstance(x, str) for x in value):
+        raise ValueError(f"{field_name} must be a non-empty list of strings")
+    return list(value)
+
+
+def parse_c2_scenario(raw, index: int) -> C2Scenario:
+    where = f"c2_scenarios.scenarios[{index}]"
+    if not isinstance(raw, dict):
+        raise ValueError(f"{where} must be an object")
+    unknown = set(raw) - _C2_SCENARIO_KEYS
+    if unknown:
+        raise ValueError(f"{where} has unknown field(s): {', '.join(sorted(unknown))}")
+    name = raw.get("name")
+    if not isinstance(name, str) or not name.strip():
+        raise ValueError(f"{where}.name is required")
+    name = name.strip()
+
+    commands_raw = raw.get("commands", raw.get("agent_commands", []))
+    commands = _string_list(commands_raw, f"{where}.commands", allow_string=True)
+    commands = [c for c in commands if c.strip()]
+    if not commands:
+        raise ValueError(f"{where} must configure at least one agent command in 'commands'")
+
+    timeout_raw = raw.get("timeout_s", 30.0)
+    try:
+        timeout_s = float(timeout_raw)
+    except (TypeError, ValueError) as e:
+        raise ValueError(f"{where}.timeout_s must be a positive number") from e
+    if timeout_s <= 0:
+        raise ValueError(f"{where}.timeout_s must be a positive number")
+
+    expect_contains_raw = raw.get("expect_contains", [])
+    expect_contains = _string_list(
+        expect_contains_raw, f"{where}.expect_contains", allow_string=True
+    )
+    expect_regex = raw.get("expect_regex")
+    if expect_regex is not None:
+        if not isinstance(expect_regex, str) or not expect_regex:
+            raise ValueError(f"{where}.expect_regex must be a non-empty string")
+        try:
+            import re
+
+            re.compile(expect_regex)
+        except re.error as e:
+            raise ValueError(f"{where}.expect_regex is invalid: {e}") from e
+
+    return C2Scenario(
+        name=name,
+        commands=commands,
+        description=str(raw.get("description", "")),
+        enabled=bool(raw.get("enabled", True)),
+        timeout_s=timeout_s,
+        wait_for_result=bool(raw.get("wait_for_result", True)),
+        expect_contains=expect_contains,
+        expect_regex=expect_regex,
+    )
+
+
+def parse_c2_scenarios(
+    raw,
+    fallback: FunctionalityCheckConfig | None = None,
+) -> C2ScenariosConfig | None:
+    """Parse the optional ``c2_scenarios`` config section.
+
+    The detonation settings and callback plugin may be inherited from
+    ``functionality_check`` when omitted here, so a project can reuse the
+    existing whitelisted-drop-path/callback setup.
+    """
+    if raw is None or raw is False:
+        return None
+    if isinstance(raw, list):
+        raw = {"scenarios": raw}
+    if not isinstance(raw, dict):
+        raise ValueError("c2_scenarios must be an object or a list of scenarios")
+    if not raw.get("enabled", True):
+        return None
+    unknown = set(raw) - _C2_SCENARIOS_KEYS
+    if unknown:
+        raise ValueError(
+            "c2_scenarios has unknown field(s): " + ", ".join(sorted(unknown))
+        )
+    scenarios_raw = raw.get("scenarios")
+    if not isinstance(scenarios_raw, list) or not scenarios_raw:
+        raise ValueError("c2_scenarios.scenarios must be a non-empty list")
+    scenarios = [parse_c2_scenario(item, i) for i, item in enumerate(scenarios_raw)]
+    seen: set[str] = set()
+    for scenario in scenarios:
+        if scenario.name in seen:
+            raise ValueError(f"c2_scenarios has duplicate scenario name {scenario.name!r}")
+        seen.add(scenario.name)
+    enabled_scenarios = [s for s in scenarios if s.enabled]
+    if not enabled_scenarios:
+        raise ValueError("c2_scenarios has no enabled scenarios")
+
+    callback_raw = raw.get("callback")
+    if callback_raw is not None:
+        callback = parse_callback_config(callback_raw)
+    else:
+        callback = fallback.callback if fallback is not None else None
+
+    command = raw.get("command")
+    if command is not None:
+        command = _command_list(command, "c2_scenarios.command")
+    elif fallback is not None and fallback.command is not None:
+        command = list(fallback.command)
+
+    droppath = raw.get("droppath")
+    if droppath is None and fallback is not None:
+        droppath = fallback.droppath
+    if droppath is not None:
+        droppath = str(droppath)
+
+    runtime_raw = raw.get("runtime_s", raw.get("runtime"))
+    if runtime_raw is not None:
+        runtime_s = int(runtime_raw)
+    elif fallback is not None and fallback.runtime_s is not None:
+        runtime_s = fallback.runtime_s
+    else:
+        runtime_s = 60  # keep the beacon alive long enough to run the scenarios
+
+    timeout_s = int(raw.get("timeout_s", 180))
+    if timeout_s <= 0:
+        raise ValueError("c2_scenarios.timeout_s must be positive")
+    cb_timeout = raw.get("callback_timeout_s")
+    if cb_timeout is not None:
+        cb_timeout = float(cb_timeout)
+        if cb_timeout <= 0:
+            raise ValueError("c2_scenarios.callback_timeout_s must be positive")
+    elif callback is not None:
+        cb_timeout = callback.timeout_s
+
+    if callback is None:
+        raise ValueError(
+            "c2_scenarios requires a callback plugin (set c2_scenarios.callback "
+            "or functionality_check.callback) to detect the running agent"
+        )
+    return C2ScenariosConfig(
+        enabled=True,
+        scenarios=enabled_scenarios,
+        command=command,
+        droppath=droppath,
+        runtime_s=runtime_s,
+        timeout_s=timeout_s,
+        callback_timeout_s=cb_timeout,
+        callback=callback,
+    )
+
+
+def snapshot_config(cfg: "Config") -> dict:
+    """Settings pinned with a completed ``run`` snapshot.
+
+    Later scenario phases use the snapshot commit and these settings so changing
+    the project config does not silently alter the frozen seed behaviour.
+    """
+    data = {
+        "base_ref": cfg.base_ref,
+        "build_command": cfg.build_command,
+        "test_command": cfg.test_command,
+        "oracle_command": cfg.oracle_command,
+        "exe_path": cfg.exe_path,
+        "msvc": cfg.msvc,
+    }
+    if cfg.functionality_check is not None:
+        data["functionality_check"] = {
+            "droppath": cfg.functionality_check.droppath,
+            "runtime_s": cfg.functionality_check.runtime_s,
+            "timeout_s": cfg.functionality_check.timeout_s,
+            "require_callback": cfg.functionality_check.require_callback,
+            "callback_type": (
+                cfg.functionality_check.callback.type
+                if cfg.functionality_check.callback is not None
+                else None
+            ),
+        }
+    return data
+
+
 def load_config(path: str | Path) -> Config:
     path = resolve_config_path(path)
     raw = json.loads(path.read_text(encoding="utf-8"))
@@ -205,6 +434,9 @@ def load_config(path: str | Path) -> Config:
 
     raw.pop("acceptance", None)  # obsolete: success is defined by alert changes
     functionality_check = parse_functionality_check(raw.pop("functionality_check", None))
+    c2_scenarios = parse_c2_scenarios(
+        raw.pop("c2_scenarios", None), fallback=functionality_check
+    )
     work = resolve(raw.pop("work_dir", ".mutagen"))
     src_raw = raw.pop("source_path", None)
     source = resolve(src_raw) if src_raw else None
@@ -220,5 +452,6 @@ def load_config(path: str | Path) -> Config:
         work_dir=work,
         source_path=source,
         functionality_check=functionality_check,
+        c2_scenarios=c2_scenarios,
         **raw,
     )

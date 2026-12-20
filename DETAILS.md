@@ -3,6 +3,41 @@
 
 Nothing needs to be copied for the agents: `agents/*.md` stay in this repo. On each agent run MutaGen-ICE copies them to `<work_dir>/.opencode/agents/`, where `opencode` (started in a worktree below `<work_dir>`) discovers them. Agent runs use `opencode --standalone` (a private server per run) so config is always read fresh; the shared background service caches config per directory and would otherwise miss the agents after `.mutagen` is deleted and recreated.
 
+### C2 scenarios after `run`
+
+The optimization loop saves an immutable snapshot of the final accepted best commit each time `run` completes. The `scenario` command pins the latest snapshot (so only a new completed `run` changes the seed) and runs C2 scenarios against a freshly launched beacon from that commit, without changing the project best commit.
+
+Configure scenarios in `config.json` under `c2_scenarios`. Detonation settings (`droppath`, `runtime_s`, `command`) and the callback plugin are inherited from `functionality_check` unless overridden:
+
+```json
+"c2_scenarios": {
+  "enabled": true,
+  "runtime_s": 60,
+  "timeout_s": 180,
+  "callback_timeout_s": 60,
+  "scenarios": [
+    {
+      "name": "start_program",
+      "description": "Start notepad on the agent",
+      "commands": ["shell cmd /c start notepad.exe"],
+      "expect_contains": ["started"],
+      "timeout_s": 30
+    },
+    {
+      "name": "process_injection",
+      "description": "Inject shellcode into a process",
+      "commands": ["inject 1234"],
+      "expect_contains": ["ok"],
+      "timeout_s": 60
+    }
+  ]
+}
+```
+
+- `commands` are C2 agent commands sent through the callback plugin's `execute_command()` (for example AdaptixC2 `/agent/command/raw`, which also polls `/agent/task/list` for the result). `wait_for_result` (default `true`) controls whether the runner waits for a completed task result.
+- `expect_contains` (every string) and `expect_regex` are checked against combined command output.
+- Scenarios are independent and persisted per run (`scenario_runs` / `scenario_results` tables); `scenario <project>` prints each result, exits non-zero if any fail, and accepts `--scenario NAME` (repeatable) to run a subset.
+
 In `config.json`, `source_path` is your original project and `init` copies it to `<work_dir>/repo` (the working copy). `exe_path` is the built executable relative to the repo root. Builds are project-specific: use whatever `build_command` your project needs (`make`, mingw, zig, ...). For an MSVC project on Windows set `"msvc": true`; `msbuild` is then found via vswhere when it is not on PATH. This lookup is skipped on Linux (and when `msvc` is false), where tools are expected on PATH.
 
 `oracle_command` is your existing harness; it is run in the worktree with `{workdir}`, `{commit}`, `{run_type}` (`exploration`|`verification`) and `{exe}` substituted, and must print one JSON object in DetonatorAgent's format (`detonate.py --json`: `status`, `detected`, `alerts`, ...). A candidate is accepted when it produces no alerts, or when its alerts differ from the baseline's alerts (compared by source/title/severity/category/detection source). `status: "error"` counts as a failed run. If the baseline is already undetected (`detected: false`, no alerts), the goal is met: the run stops immediately without invoking the analyst, and the same happens right after a candidate reaches an undetected state.

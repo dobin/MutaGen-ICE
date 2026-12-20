@@ -30,6 +30,15 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("config")
     r.add_argument("--iterations", type=int, help="override max_iterations")
     r.add_argument("--table", action="store_true", help="print a table overview of all experiments afterwards")
+    sc = sub.add_parser(
+        "scenario",
+        help="run configured C2 scenarios against the last completed run result",
+    )
+    sc.add_argument("config")
+    sc.add_argument(
+        "--scenario", action="append", dest="selected_scenarios", metavar="NAME",
+        help="run only this configured scenario (repeatable)",
+    )
     h = sub.add_parser("history", help="print experiment history")
     h.add_argument("config")
     h.add_argument("--table", action="store_true", help="print an overview table instead of JSON lines")
@@ -89,6 +98,31 @@ def main(argv: list[str] | None = None) -> int:
         return 0 if ok else 1
 
     db = Database(cfg.db_path)
+
+    if args.cmd == "scenario":
+        from .scenarios import ScenarioError, run_scenarios
+
+        try:
+            summary = run_scenarios(
+                cfg, db, GitManager(cfg.repo_path, cfg.worktrees_dir),
+                selected_scenarios=args.selected_scenarios,
+            )
+        except ScenarioError as e:
+            print(f"error: {e}", file=sys.stderr)
+            return 1
+        for result in summary.get("scenarios", []):
+            state = "PASS" if result.get("ok") else "FAIL"
+            print(f"[{state}] {result.get('name')}: {result.get('reason')}")
+        if summary.get("error"):
+            print(f"error: {summary['error']}", file=sys.stderr)
+            return 1
+        passed = summary.get("passed", 0)
+        failed = summary.get("failed", 0)
+        print(
+            f"C2 scenarios {'OK' if summary.get('ok') else 'FAILED'} "
+            f"on {str(summary.get('commit', ''))[:10]}: {passed} passed, {failed} failed"
+        )
+        return 0 if summary.get("ok") else 1
 
     if args.cmd == "history":
         if args.table:

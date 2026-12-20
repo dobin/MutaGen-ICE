@@ -1,0 +1,549 @@
+"""C2 scenarios against the last completed ``run`` result.
+
+The optimisation loop records an immutable snapshot of its final accepted best
+commit. ``c2_scenarios`` runs after a completed ``run`` and pins the
+latest snapshot: it builds that commit in a separate worktree, launches the
+beacon through the whitelisted functionality path, waits for a callback, then
+executes the configured C2 agent commands / local helper commands against the
+active agent. Each scenario is recorded independently and never changes the
+project's best commit.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import re
+import subprocess
+import time
+from dataclasses import dataclass, replace
+from pathlib import Path
+from typing import Callable
+
+from .callbacks import CallbackError, CallbackIntegration, create_callback
+from .config import Config, C2Scenario, C2ScenariosConfig, snapshot_config
+from .db import Database
+from .functionality import (
+    FunctionalityError,
+    _failure_detail,
+    derive_functionality_command,
+)
+from .gitmgr import GitManager
+from .oracle import _last_json_object
+from .util import format_command
+
+log = logging.getLogger("mutagen_ice")
+
+
+class ScenarioError(RuntimeError):
+    """The scenario run could not be carried out."""
+
+
+@dataclass
+class ScenarioResult:
+    name: str
+    ok: bool
+    reason: str
+    steps: list[dict]
+    duration_s: float
+    callback_id: str | None = None
+    raw_path: str | None = None
+
+    def to_dict(self) -> dict:
+        return {
+            "name": self.name,
+            "ok": self.ok,
+            "reason": self.reason,
+            "steps": self.steps,
+            "duration_s": self.duration_s,
+            "callback_id": self.callback_id,
+            "raw_path": self.raw_path,
+        }
+
+
+def _truncate(text: str, limit: int = 8000) -> str:
+    if len(text) <= limit:
+        return text
+    return "..." + text[-limit:]
+
+
+def _normalize_agent_response(response) -> tuple[bool, str, dict]:
+    if response is None:
+        return True, "", {}
+    if isinstance(response, str):
+        return True, response, {}
+    if isinstance(response, dict):
+        ok = bool(response.get("ok", True))
+        parts: list[str] = []
+        for key in ("output", "text", "message", "stdout"):
+            value = response.get(key)
+            if value is None or value == "":
+                continue
+            if isinstance(value, str):
+                parts.append(value)
+            else:
+                parts.append(json.dumps(value, default=str))
+        text = "\n".join(parts)
+        if not text:
+            text = json.dumps(response, default=str)
+        return ok, text, response
+    return True, str(response), {"value": response}
+
+
+class ScenarioRunner:
+    """Launch one beacon and drive the configured scenarios against its callback."""
+
+    def __init__(
+        self,
+        cfg: C2ScenariosConfig,
+        oracle_command: list[str],
+        artifacts_dir: Path,
+        exe_path: str | None = None,
+        client: CallbackIntegration | None = None,
+    ):
+        self.cfg = cfg
+        self.command = (
+            list(cfg.command)
+            if cfg.command is not None
+            else derive_functionality_command(oracle_command, cfg.droppath, cfg.runtime_s)
+        )
+        self.artifacts_dir = artifacts_dir
+        self.exe_path = exe_path
+        self.client = client
+        if self.client is None and cfg.callback is not None:
+            try:
+                self.client = create_callback(cfg.callback)
+            except ValueError as e:
+                raise ScenarioError(f"invalid callback config: {e}") from e
+        if self.client is None:
+            raise ScenarioError("c2_scenarios requires a callback plugin")
+        self.callback_timeout = (
+            float(cfg.callback_timeout_s)
+            if cfg.callback_timeout_s is not None
+            else float(getattr(self.client, "timeout_s", 30.0))
+        )
+
+    def _callback_label(self) -> str:
+        return str(getattr(self.client, "label", "C2 callback"))
+
+    def _format_command(self, command: list[str], *, workdir: Path, commit: str, exe: str) -> list[str]:
+        try:
+            return [
+                arg.format(
+                    workdir=str(workdir),
+                    commit=commit,
+                    run_type="c2_scenarios",
+                    exe=exe,
+                    droppath=self.cfg.droppath or "",
+                )
+                for arg in command
+            ]
+        except (KeyError, ValueError) as e:
+            raise ScenarioError(
+                f"invalid c2_scenarios command placeholder: {e}"
+            ) from e
+
+    def _run_scenario(
+        self,
+        index: int,
+        scenario: C2Scenario,
+        *,
+        callback_id: str,
+    ) -> ScenarioResult:
+        start = time.monotonic()
+        steps: list[dict] = []
+
+        for command in scenario.commands:
+            step = {"kind": "agent_command", "command": command, "ok": False}
+            try:
+                response = self.client.execute_command(
+                    callback_id,
+                    command,
+                    timeout_s=scenario.timeout_s,
+                    wait_for_result=scenario.wait_for_result,
+                )
+                ok, output, details = _normalize_agent_response(response)
+                step.update({
+                    "ok": ok,
+                    "output": _truncate(output),
+                    "details": details,
+                })
+                if not ok:
+                    step["reason"] = (
+                        f"agent command failed: "
+                        f"{details.get('message') or details.get('error') or 'plugin reported failure'}"
+                    )
+            except (CallbackError, FunctionalityError, RuntimeError, OSError, TimeoutError) as e:
+                step["reason"] = f"agent command failed: {e}"
+                step["output"] = ""
+            steps.append(step)
+            if not step["ok"]:
+                break
+
+        combined = "\n".join(str(step.get("output", "")) for step in steps)
+        reason = "passed"
+        ok = all(step["ok"] for step in steps) and bool(steps)
+        if not steps:
+            ok = False
+            reason = "no commands were run"
+        elif not ok:
+            failed = next((step for step in steps if not step["ok"]), steps[-1])
+            reason = str(failed.get("reason") or "command failed")
+        else:
+            missing = [needle for needle in scenario.expect_contains if needle not in combined]
+            if missing:
+                ok = False
+                reason = f"expected output to contain: {', '.join(repr(m) for m in missing)}"
+            elif scenario.expect_regex is not None and re.search(scenario.expect_regex, combined) is None:
+                ok = False
+                reason = f"output did not match regex {scenario.expect_regex!r}"
+
+        duration = time.monotonic() - start
+        result = ScenarioResult(
+            name=scenario.name,
+            ok=ok,
+            reason=reason,
+            steps=steps,
+            duration_s=duration,
+            callback_id=callback_id,
+        )
+        self._write_scenario_artifact(index, result)
+        return result
+
+    def _write_scenario_artifact(self, index: int, result: ScenarioResult) -> None:
+        self.artifacts_dir.mkdir(parents=True, exist_ok=True)
+        safe = re.sub(r"[^A-Za-z0-9_.-]+", "_", result.name) or "scenario"
+        path = self.artifacts_dir / f"scenario-{index + 1:02d}-{safe}.json"
+        path.write_text(json.dumps(result.to_dict(), indent=2), encoding="utf-8")
+        result.raw_path = str(path)
+
+    def run(
+        self,
+        commit: str,
+        workdir: Path,
+        scenarios: list[C2Scenario],
+        on_result: Callable[[int, C2Scenario, ScenarioResult], None] | None = None,
+    ) -> dict:
+        exe_path = workdir / self.exe_path if self.exe_path else None
+        if exe_path is not None and not exe_path.is_file():
+            raise ScenarioError(
+                f"exe not found: {exe_path} (check exe_path in config: {self.exe_path!r})"
+            )
+        exe = str(exe_path) if exe_path else ""
+
+        try:
+            before_ids = self.client.snapshot()
+        except CallbackError as e:
+            raise ScenarioError(
+                f"{self._callback_label()} snapshot failed: {e}"
+            ) from e
+        log.info(
+            "scenarios: %s has %d existing callback(s)",
+            self._callback_label(), len(before_ids),
+        )
+
+        cmd = self._format_command(self.command, workdir=workdir, commit=commit, exe=exe)
+        self.artifacts_dir.mkdir(parents=True, exist_ok=True)
+        raw = self.artifacts_dir / "detonation.txt"
+        log_path = self.artifacts_dir / "detonation.log"
+
+        log.info("scenarios: launching %s ...", commit[:10])
+        with log_path.open("w", encoding="utf-8") as log_file:
+            try:
+                proc = subprocess.Popen(
+                    cmd,
+                    cwd=workdir,
+                    stdout=log_file,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                )
+            except FileNotFoundError as e:
+                raise ScenarioError(
+                    f"scenarios command not found: {cmd[0]!r} (cwd: {workdir})"
+                ) from e
+            except OSError as e:
+                raise ScenarioError(
+                    f"failed to start scenarios command: {e}"
+                ) from e
+
+            callback_info: dict | None = None
+            try:
+                callback_info = self.client.wait_for_new_callback(
+                    before_ids, timeout_s=self.callback_timeout
+                )
+            except CallbackError as e:
+                self._stop_process(proc)
+                raise ScenarioError(
+                    f"{self._callback_label()} callback check failed: {e}"
+                ) from e
+
+            if callback_info is None:
+                self._stop_process(proc)
+                raise ScenarioError(
+                    "program did not produce a new "
+                    f"{self._callback_label()} within {self.callback_timeout:g}s "
+                    f"(artifact: {log_path})"
+                )
+            callback_id = str(callback_info.get("id", ""))
+            log.info(
+                "scenarios: new %s %s is active; running %d scenario(s)",
+                self._callback_label(), callback_id or "?", len(scenarios),
+            )
+
+            results: list[ScenarioResult] = []
+            for index, scenario in enumerate(scenarios):
+                log.info("scenario %s: %s", scenario.name, scenario.description or "(no description)")
+                result = self._run_scenario(
+                    index,
+                    scenario,
+                    callback_id=callback_id,
+                )
+                results.append(result)
+                log.info(
+                    "scenario %s: %s (%s)",
+                    scenario.name, "PASS" if result.ok else "FAIL", result.reason,
+                )
+                if on_result is not None:
+                    on_result(index, scenario, result)
+
+            detonation_error = self._wait_detonation(proc, log_path, raw)
+            detonation = self._parse_detonation(raw, log_path)
+            if detonation_error is None and isinstance(detonation, dict):
+                if detonation.get("status") == "error":
+                    detonation_error = str(
+                        detonation.get("error") or detonation.get("message") or "status=error"
+                    )
+                elif detonation.get("executionStarted") is False:
+                    detonation_error = "program did not execute"
+            elif detonation_error is None and detonation is None:
+                detonation_error = (
+                    f"detonation command output is not valid JSON (artifact: {raw})"
+                )
+
+        summary = {
+            "commit": commit,
+            "callback": callback_info,
+            "scenarios": [result.to_dict() for result in results],
+            "detonation": detonation,
+            "detonation_error": detonation_error,
+            "detonation_artifact": str(raw),
+            "detonation_log": str(log_path),
+            "passed": sum(1 for r in results if r.ok),
+            "failed": sum(1 for r in results if not r.ok),
+        }
+        if detonation_error:
+            summary["ok"] = False
+            summary["error"] = detonation_error
+        else:
+            summary["ok"] = all(result.ok for result in results)
+        return summary
+
+    def _stop_process(self, proc: subprocess.Popen) -> None:
+        if proc.poll() is not None:
+            return
+        try:
+            proc.terminate()
+            proc.wait(timeout=5)
+        except Exception:
+            try:
+                proc.kill()
+                proc.wait(timeout=5)
+            except Exception:
+                pass
+
+    def _wait_detonation(self, proc: subprocess.Popen, log_path: Path, raw: Path) -> str | None:
+        try:
+            returncode = proc.wait(timeout=self.cfg.timeout_s)
+        except subprocess.TimeoutExpired:
+            self._stop_process(proc)
+            log_path.replace(raw) if log_path.exists() else None
+            return f"detonation command timed out after {self.cfg.timeout_s}s"
+        if log_path.exists():
+            raw.write_text(log_path.read_text(encoding="utf-8", errors="replace"), encoding="utf-8")
+        if returncode != 0:
+            text = raw.read_text(encoding="utf-8", errors="replace") if raw.exists() else ""
+            return (
+                f"detonation command exited {returncode}\n"
+                f"artifact: {raw}\n{_failure_detail(text, '')}"
+            )
+        return None
+
+    def _parse_detonation(self, raw: Path, log_path: Path) -> dict | None:
+        path = raw if raw.exists() else log_path
+        if not path.exists():
+            return None
+        text = path.read_text(encoding="utf-8", errors="replace")
+        try:
+            metrics = _last_json_object(text)
+        except ValueError:
+            return None
+        return metrics
+
+
+def _effective_config(cfg: Config, snapshot: dict) -> Config:
+    meta = snapshot.get("config") or {}
+    if not isinstance(meta, dict):
+        return cfg
+    updates = {}
+    for key in ("base_ref", "build_command", "test_command", "oracle_command", "exe_path", "msvc"):
+        if key in meta and meta[key] is not None:
+            updates[key] = meta[key]
+    return replace(cfg, **updates) if updates else cfg
+
+
+def run_scenarios(
+    cfg: Config,
+    db: Database,
+    git: GitManager,
+    selected_scenarios: list[str] | None = None,
+    snapshot: dict | None = None,
+) -> dict:
+    """Run configured C2 scenarios against the latest completed run."""
+    scenarios_cfg = cfg.c2_scenarios
+    if scenarios_cfg is None or not scenarios_cfg.enabled:
+        raise ScenarioError(
+            "no c2_scenarios are configured (add an enabled 'c2_scenarios' section)"
+        )
+    snapshot = snapshot or db.latest_run_snapshot(cfg.project_id)
+    if snapshot is None:
+        raise ScenarioError(
+            f"no completed run result for project {cfg.project_id!r}; "
+            "run the optimization loop first (`run <config>`)"
+        )
+    scenarios = list(scenarios_cfg.scenarios)
+    if selected_scenarios:
+        wanted = set(selected_scenarios)
+        available = {s.name for s in scenarios}
+        unknown = sorted(wanted - available)
+        if unknown:
+            raise ScenarioError(
+                f"unknown scenario(s): {', '.join(unknown)}; "
+                f"available: {', '.join(sorted(available))}"
+            )
+        scenarios = [s for s in scenarios if s.name in wanted]
+    if not scenarios:
+        raise ScenarioError("no scenarios selected")
+
+    commit = str(snapshot["commit_sha"])
+    effective = _effective_config(cfg, snapshot)
+    scenario_run_id = db.create_scenario_run(
+        cfg.project_id, int(snapshot["id"]), commit
+    )
+    inv_dir = cfg.artifacts_dir / f"scenario-run-{scenario_run_id:04d}"
+    inv_dir.mkdir(parents=True, exist_ok=True)
+    log.info(
+        "scenario run %d: snapshot %s, commit %s (%d scenario(s))",
+        scenario_run_id, snapshot.get("id"), commit[:10], len(scenarios),
+    )
+
+    from .orchestrator import run_step
+
+    client: CallbackIntegration | None = None
+    try:
+        wt = git.checkout_worktree("scenarios", commit)
+        build = run_step(effective.build_command, wt, effective.step_timeout_s, msvc=effective.msvc)
+        if build.ok and effective.exe_path and not (wt / effective.exe_path).is_file():
+            build = type(build)(
+                False,
+                f"build succeeded but exe not produced: {effective.exe_path}",
+                build.duration_s,
+            )
+        if not build.ok:
+            reason = f"build failed for {commit[:10]}: {build.output}"
+            summary = {
+                "scenario_run_id": scenario_run_id,
+                "snapshot_id": snapshot.get("id"),
+                "commit": commit,
+                "status": "error",
+                "ok": False,
+                "error": reason,
+                "scenarios": [],
+            }
+            (inv_dir / "summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
+            db.finish_scenario_run(scenario_run_id, "error", summary)
+            return summary
+        tests_step = run_step(
+            effective.test_command, wt, effective.step_timeout_s, msvc=effective.msvc
+        )
+        if not tests_step.ok:
+            reason = f"test_command failed for {commit[:10]}: {tests_step.output}"
+            summary = {
+                "scenario_run_id": scenario_run_id,
+                "snapshot_id": snapshot.get("id"),
+                "commit": commit,
+                "status": "error",
+                "ok": False,
+                "error": reason,
+                "scenarios": [],
+            }
+            (inv_dir / "summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
+            db.finish_scenario_run(scenario_run_id, "error", summary)
+            return summary
+
+        try:
+            client = create_callback(scenarios_cfg.callback) if scenarios_cfg.callback else None
+        except ValueError as e:
+            raise ScenarioError(f"invalid callback config: {e}") from e
+        runner = ScenarioRunner(
+            scenarios_cfg,
+            effective.oracle_command,
+            inv_dir,
+            effective.exe_path,
+            client=client,
+        )
+        client = runner.client
+
+        def record(index: int, scenario: C2Scenario, result: ScenarioResult) -> None:
+            db.record_scenario_result(
+                scenario_run_id,
+                scenario.name,
+                index,
+                "passed" if result.ok else "failed",
+                result.reason,
+                result.to_dict(),
+                result.duration_s,
+            )
+
+        try:
+            runner_summary = runner.run(commit, wt, scenarios, on_result=record)
+        except (ScenarioError, FunctionalityError) as e:
+            summary = {
+                "scenario_run_id": scenario_run_id,
+                "snapshot_id": snapshot.get("id"),
+                "commit": commit,
+                "status": "error",
+                "ok": False,
+                "error": str(e),
+                "scenarios": [],
+            }
+            (inv_dir / "summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
+            db.finish_scenario_run(scenario_run_id, "error", summary)
+            return summary
+
+        summary = {
+            "scenario_run_id": scenario_run_id,
+            "snapshot_id": snapshot.get("id"),
+            "commit": commit,
+            **runner_summary,
+        }
+        status = "passed" if summary.get("ok") and summary.get("failed", 0) == 0 else "failed"
+        (inv_dir / "summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
+        db.finish_scenario_run(scenario_run_id, status, summary)
+        summary["status"] = status
+        return summary
+    finally:
+        if client is not None:
+            close = getattr(client, "close", None)
+            if callable(close):
+                try:
+                    close()
+                except Exception:
+                    pass
+
+
+__all__ = [
+    "ScenarioError",
+    "ScenarioResult",
+    "ScenarioRunner",
+    "run_scenarios",
+]

@@ -7,7 +7,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from .config import Config
+from .config import Config, snapshot_config
 from .db import Database
 from .evaluation import evaluate
 from .functionality import FunctionalityResult, FunctionalityVerifier
@@ -152,6 +152,8 @@ class Orchestrator:
             if baseline is not None and baseline.undetected:
                 log.info("goal achieved: best commit %s is undetected; stopping", best[:10])
                 break
+        snapshot_id = self.db.record_run_snapshot(cfg.project_id, best, snapshot_config(cfg))
+        log.info("completed run snapshot %d: best commit %s", snapshot_id, best[:10])
         return best
 
     def _build_and_test(self, workdir: Path) -> tuple[StepResult, StepResult]:

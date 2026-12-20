@@ -7,7 +7,9 @@ from __future__ import annotations
 
 import json
 import ssl
+import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 from typing import Any, TYPE_CHECKING
@@ -155,3 +157,107 @@ class AdaptixC2Integration(CallbackIntegration):
             for agent in payload
             if isinstance(agent, dict)
         ]
+
+    def _task_list(self, agent_id: str, limit: int = 200, offset: int = 0) -> list[dict]:
+        if not self._token:
+            self.login()
+        query = urllib.parse.urlencode(
+            {"agent_id": agent_id, "limit": int(limit), "offset": int(offset)}
+        )
+        payload = self._request_json("GET", f"/agent/task/list?{query}", auth=True)
+        if payload is None:
+            return []
+        if isinstance(payload, dict):
+            if payload.get("ok") is False or payload.get("message"):
+                raise CallbackError(
+                    f"AdaptixC2 agent/task/list error: {payload.get('message') or payload}"
+                )
+            raise CallbackError(
+                f"AdaptixC2 agent/task/list returned unexpected {type(payload).__name__}"
+            )
+        if not isinstance(payload, list):
+            raise CallbackError(
+                f"AdaptixC2 agent/task/list returned unexpected {type(payload).__name__}"
+            )
+        return [task for task in payload if isinstance(task, dict)]
+
+    def execute_command(
+        self,
+        callback_id: str,
+        command: str,
+        timeout_s: float | None = None,
+        wait_for_result: bool = True,
+    ) -> dict:
+        """Queue an agent command via ``/agent/command/raw``.
+
+        When ``wait_for_result`` is true, poll ``/agent/task/list`` until the
+        new completed task for this command appears and return its output.
+        """
+        if not self._token:
+            self.login()
+        before_ids: set[str] = set()
+        if wait_for_result:
+            before_ids = {
+                str(task.get("a_task_id"))
+                for task in self._task_list(callback_id)
+                if task.get("a_task_id") is not None
+            }
+        response = self._request_json(
+            "POST",
+            "/agent/command/raw",
+            {"id": callback_id, "cmdline": command},
+            auth=True,
+        )
+        if isinstance(response, dict) and (
+            response.get("ok") is False or response.get("error")
+        ):
+            raise CallbackError(
+                "AdaptixC2 agent/command/raw failed: "
+                + str(response.get("message") or response.get("error") or response)
+            )
+        if not wait_for_result:
+            return {
+                "ok": True,
+                "command": command,
+                "dispatched": True,
+                "raw": response,
+                "output": "",
+            }
+
+        wait = self.timeout_s if timeout_s is None else float(timeout_s)
+        deadline = time.monotonic() + max(wait, 0.05)
+        wanted = command.strip()
+        while True:
+            tasks = self._task_list(callback_id)
+            matches = [
+                task
+                for task in tasks
+                if str(task.get("a_cmdline", "")).strip() == wanted
+                and str(task.get("a_task_id", "")) not in before_ids
+            ]
+            if matches:
+                # Prefer the newest matching task if several appeared.
+                task = max(
+                    matches,
+                    key=lambda t: (
+                        int(t.get("a_start_time") or 0),
+                        int(t.get("a_finish_time") or 0),
+                        str(t.get("a_task_id", "")),
+                    ),
+                )
+                output = task.get("a_text") or task.get("a_message") or ""
+                # Adaptix message types: MESSAGE_INFO=5, MESSAGE_ERROR=6, MESSAGE_SUCCESS=7.
+                ok = int(task.get("a_msg_type") or 0) != 6
+                return {
+                    "ok": ok,
+                    "command": command,
+                    "output": str(output),
+                    "message": str(task.get("a_message") or ""),
+                    "task": task,
+                }
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise CallbackError(
+                    f"AdaptixC2 command {command!r} did not complete within {wait:g}s"
+                )
+            time.sleep(min(max(self.poll_interval_s, 0.05), remaining))

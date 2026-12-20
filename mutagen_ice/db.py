@@ -40,6 +40,34 @@ CREATE TABLE IF NOT EXISTS oracle_runs (
     artifact_location TEXT,
     created_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
+CREATE TABLE IF NOT EXISTS run_snapshots (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_id TEXT NOT NULL REFERENCES projects(id),
+    commit_sha TEXT NOT NULL,
+    config_json TEXT NOT NULL,
+    created_at TEXT DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS scenario_runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_id TEXT NOT NULL REFERENCES projects(id),
+    run_snapshot_id INTEGER NOT NULL REFERENCES run_snapshots(id),
+    commit_sha TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'running',
+    summary TEXT,
+    created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+    completed_at TEXT
+);
+CREATE TABLE IF NOT EXISTS scenario_results (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    scenario_run_id INTEGER NOT NULL REFERENCES scenario_runs(id),
+    scenario_name TEXT NOT NULL,
+    position INTEGER NOT NULL,
+    status TEXT NOT NULL,
+    reason TEXT,
+    result TEXT,
+    duration_s REAL,
+    created_at TEXT DEFAULT CURRENT_TIMESTAMP
+);
 """
 
 _JSON_COLS = {"exploration_result", "hypothesis", "verification_result", "functionality_result"}
@@ -183,3 +211,124 @@ class Database:
         )
         self.conn.commit()
         return cur.lastrowid
+
+    # completed run snapshots (immutable seeds for C2 scenarios / later phases)
+    def record_run_snapshot(self, project_id: str, commit: str, config: dict) -> int:
+        cur = self.conn.execute(
+            "INSERT INTO run_snapshots (project_id, commit_sha, config_json) VALUES (?,?,?)",
+            (project_id, commit, json.dumps(config)),
+        )
+        self.conn.commit()
+        return cur.lastrowid
+
+    def latest_run_snapshot(self, project_id: str) -> dict | None:
+        row = self.conn.execute(
+            "SELECT * FROM run_snapshots WHERE project_id=? ORDER BY id DESC LIMIT 1",
+            (project_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        out = dict(row)
+        out["config"] = _decode_json(out.pop("config_json"))
+        return out
+
+    def run_snapshot(self, snapshot_id: int) -> dict | None:
+        row = self.conn.execute(
+            "SELECT * FROM run_snapshots WHERE id=?", (snapshot_id,)
+        ).fetchone()
+        if row is None:
+            return None
+        out = dict(row)
+        out["config"] = _decode_json(out.pop("config_json"))
+        return out
+
+    def run_snapshots(self, project_id: str) -> list[dict]:
+        rows = self.conn.execute(
+            "SELECT * FROM run_snapshots WHERE project_id=? ORDER BY id", (project_id,)
+        ).fetchall()
+        out = []
+        for row in rows:
+            item = dict(row)
+            item["config"] = _decode_json(item.pop("config_json"))
+            out.append(item)
+        return out
+
+    # C2 scenario runs and per-scenario results
+    def create_scenario_run(
+        self, project_id: str, snapshot_id: int, commit: str
+    ) -> int:
+        cur = self.conn.execute(
+            "INSERT INTO scenario_runs (project_id, run_snapshot_id, commit_sha) "
+            "VALUES (?,?,?)",
+            (project_id, snapshot_id, commit),
+        )
+        self.conn.commit()
+        return cur.lastrowid
+
+    def finish_scenario_run(self, scenario_run_id: int, status: str, summary: dict) -> None:
+        self.conn.execute(
+            "UPDATE scenario_runs SET status=?, summary=?, completed_at=CURRENT_TIMESTAMP "
+            "WHERE id=?",
+            (status, json.dumps(summary), scenario_run_id),
+        )
+        self.conn.commit()
+
+    def record_scenario_result(
+        self,
+        scenario_run_id: int,
+        scenario_name: str,
+        position: int,
+        status: str,
+        reason: str,
+        result: dict,
+        duration_s: float,
+    ) -> int:
+        cur = self.conn.execute(
+            "INSERT INTO scenario_results (scenario_run_id, scenario_name, position, status, reason, "
+            "result, duration_s) VALUES (?,?,?,?,?,?,?)",
+            (
+                scenario_run_id,
+                scenario_name,
+                position,
+                status,
+                reason,
+                json.dumps(result),
+                duration_s,
+            ),
+        )
+        self.conn.commit()
+        return cur.lastrowid
+
+    def scenario_runs(self, project_id: str) -> list[dict]:
+        rows = self.conn.execute(
+            "SELECT * FROM scenario_runs WHERE project_id=? ORDER BY id", (project_id,)
+        ).fetchall()
+        out = []
+        for row in rows:
+            item = dict(row)
+            item["summary"] = _decode_json(item.get("summary"))
+            out.append(item)
+        return out
+
+    def scenario_results(self, scenario_run_id: int) -> list[dict]:
+        rows = self.conn.execute(
+            "SELECT * FROM scenario_results WHERE scenario_run_id=? ORDER BY position, id",
+            (scenario_run_id,),
+        ).fetchall()
+        out = []
+        for row in rows:
+            item = dict(row)
+            item["result"] = _decode_json(item.get("result"))
+            out.append(item)
+        return out
+
+
+def _decode_json(value):
+    if value is None:
+        return None
+    if isinstance(value, (dict, list)):
+        return value
+    try:
+        return json.loads(value)
+    except (TypeError, ValueError):
+        return value

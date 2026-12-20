@@ -125,6 +125,7 @@ See [plugin/](https://github.com/dobin/MutaGen-ICE/tree/master/plugin)
 | --- | --- |
 | `init <config>` | Initialize the working copy and persistent worktree, verify the build/tests, and register the project. |
 | `run <project-or-config> [--iterations N] [--table]` | Run the optimization loop. `--table` prints an experiment overview when it finishes. |
+| `scenario <project-or-config> [--scenario NAME]` | Run configured C2 scenarios against the last completed `run` result. |
 | `history <project-or-config> [--table]` | Print experiment records as JSON lines, or use `--table` for a readable overview. |
 | `export <project-or-config> [-o file.md]` | Export all experiment phases to Markdown; by default, writes to `<work_dir>/history.md`. |
 | `reset <project-or-config> [-y]` | Remove the experiment database, artifacts, worktrees, and candidate refs while keeping the registered project and imported working copy. |

@@ -66,3 +66,22 @@ class CallbackIntegration(ABC):
             if remaining <= 0:
                 return None
             time.sleep(min(max(self.poll_interval_s, 0.05), remaining))
+
+    def execute_command(
+        self,
+        callback_id: str,
+        command: str,
+        timeout_s: float | None = None,
+        wait_for_result: bool = True,
+    ):
+        """Send one command to an active callback/agent through the C2.
+
+        Implemented by C2 plugins that can drive the agent (for example
+        AdaptixC2's ``/agent/command/raw`` plus task polling). The return value
+        may be a string or a dict with at least an ``output``/``text`` field;
+        the scenario runner also accepts ``ok: false`` as failure.
+        """
+        raise CallbackError(
+            f"{self.label} callback plugin does not support executing agent commands; "
+            "implement execute_command() in the plugin or use a local command test"
+        )

@@ -23,6 +23,27 @@
     }
   },
 
+  "c2_scenarios": {
+    "enabled": false,
+    "runtime_s": 60,
+    "timeout_s": 180,
+    "scenarios": [
+      {
+        "name": "start_program",
+        "description": "Start a program on the agent",
+        "commands": ["shell cmd /c start notepad.exe"],
+        "timeout_s": 30
+      },
+      {
+        "name": "process_injection",
+        "description": "Process-inject a test payload",
+        "commands": ["inject ..."],
+        "expect_contains": ["ok"],
+        "timeout_s": 60
+      }
+    ]
+  },
+
   "work_dir": ".mutagen",
   "base_ref": "HEAD",
   "max_iterations": 16,

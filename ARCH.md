@@ -170,6 +170,8 @@ the best commit is unchanged and the loop tries a new hypothesis from the same b
 - `oracle_command` — the detonation harness (the source of truth).
 - `functionality_check` — optional post-build execution + callback gate
   (`enabled`, `command`, `droppath`, `timeout_s`, `require_callback`, `callback: {type, ...}`).
+- `c2_scenarios` — optional post-`run` C2 scenarios against the
+  last completed run's best commit (`scenarios: [{name, commands, command, ...}]`).
 - `max_iterations`, `base_ref`, agent names, `threat_intel`, timeouts.
 
 `init` copies the sources, initializes git, and verifies that the persistent

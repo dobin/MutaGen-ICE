@@ -1,6 +1,6 @@
 # Mutagen-ICE — Defender Evasion Experiments Overview
 
-This folder summarizes a series of automated evasion experiments against **Microsoft Defender Antivirus / Defender for Endpoint** on a Windows 11 lab VM. The tested targets were six C2 frameworks and seven Windows x64 beacons (including both stageless and staged Metasploit Meterpreter). Mutagen-ICE is an optimization loop: it detonates the beacon, reads Defender's alert, asks an AI analyst to identify the exact detection trigger, has an implementer patch the beacon source in an isolated git worktree, rebuilds it, verifies that the beacon still checks in, and then detonates it again.
+This folder summarizes a series of automated evasion experiments against **Microsoft Defender Antivirus / Defender for Endpoint** on a Windows 11 lab VM. The tested targets were seven C2 frameworks and eight Windows x64 beacons (including both stageless and staged Metasploit Meterpreter). Mutagen-ICE is an optimization loop: it detonates the beacon, reads Defender's alert, asks an AI analyst to identify the exact detection trigger, has an implementer patch the beacon source in an isolated git worktree, rebuilds it, verifies that the beacon still checks in, and then detonates it again.
 
 An iteration is **accepted** when Defender produces no alert or when the alert changes to a different detection. A changed alert does not mean "clean" yet, only that the previous signature was successfully broken. The loop stops when the beacon is completely undetected or when the analyst concludes that no further useful change is possible. Every accepted candidate also passed a functionality check: it was executed from a Defender-excluded directory and had to establish a real C2 callback.
 
@@ -15,10 +15,11 @@ The results below are a snapshot of Defender's engine and signatures from **16�
 | **Sliver** (Windows beacon) | 8 | 8 | **Undetected** | `Trojan:Win32/Gracing.I` | none | Disabled Garble symbol obfuscation (restoring the standard Go pclntab magic), then removed successive Defender string signatures by renaming Go protobuf types/getters and finally XOR-obfuscating the embedded protobuf descriptor and renaming the `sliverpb` Go package. |
 | **Metasploit** (Meterpreter reverse HTTP x64) | 8 | 6 accepted, 2 rejected | **Undetected** | `HackTool:Win64/Meterpreter.A!dll` | none | Encrypted the appended payload in `SegmentHijacker` with a per-sample key, moved x64 decryption to CryptoAPI RC4 via a dynamically resolved stub, stored the ciphertext base64-encoded, randomized the template `PAYLOAD:` marker, replaced ROR13 with equivalent ROL19 in `block_api`, and runtime-XOR-encoded the loader's CryptoAPI strings. Eliminated all alerts while keeping the callback. |
 | **Metasploit — staged** (Meterpreter reverse HTTP x64) | 2 | 2 | **Undetected** | `Trojan:Win32/Mikey.SE!MTB` | none | Scrubbed the template's unused `PAYLOAD:` marker from generated PEs across the segment appender/hijacker/injector paths, then changed the appended executable section from RWX to RX by removing `MEM_WRITE`. |
+| **Merlin** | 1 (baseline) | 0 | **Already undetected** | none | none | Default agent produced no Defender alerts and checked in successfully. No source changes made. |
 | **Mythic — Xenon** | 1 (baseline) | 0 | **Already undetected** | none | none | Default x64 HTTP beacon produced no Defender alerts and checked in successfully. No source changes made. |
 | **Mythic — Nomad-X** | 1 (baseline) | 0 | **Already undetected** | none | none | Default beacon produced no Defender alerts and checked in successfully. No source changes made. |
 
-**Totals:** 26 experiments across seven beacons (six C2 frameworks). All seven targets ended with a fully undetected, functional beacon (AdaptixC2, Havoc, Sliver, Metasploit and Metasploit staged through bypasses; Mythic Xenon and Nomad-X because their baselines were clean).
+**Totals:** 27 experiments across eight beacons (seven C2 frameworks). All eight targets ended with a fully undetected, functional beacon (AdaptixC2, Havoc, Sliver, Metasploit and Metasploit staged through bypasses; Merlin, Mythic Xenon and Nomad-X because their baselines were clean).
 
 ## Detection Layers Seen
 
@@ -37,6 +38,7 @@ A recurring lesson is that **accepted does not equal undetected**: breaking one 
 - [`sliver-defender.md`](sliver-defender.md) — 8 iterations, undetected.
 - [`metasploit-defender.md`](metasploit-defender.md) — 8 iterations, undetected.
 - [`metasploit-staged-defender.md`](metasploit-staged-defender.md) — 2 iterations, undetected.
+- [`merlin-defender.md`](merlin-defender.md) — baseline clean, no changes.
 - [`mythic-xenon-defender.md`](mythic-xenon-defender.md) — baseline clean, no changes.
 - [`mythic-nomadx-defender.md`](mythic-nomadx-defender.md) — baseline clean, no changes.
 
@@ -63,6 +65,10 @@ The successful path replaced the pure-code XOR decoder with a CryptoAPI RC4 decr
 ### Metasploit (staged) — template marker and RWX section
 
 The staged reverse-HTTP Meterpreter beacon started with `Trojan:Win32/Mikey.SE!MTB`, which matched the unused `PAYLOAD:` literal inherited from the stock x64 template in the generated PE. A central scrub in the segment appender, hijacker and injector paths overwrote the marker with NUL bytes; that cleared the write-time signature and moved the alert to the launch-stage ML verdict `Trojan:Win32/Sabsik.FL.A!ml`, with the callback still working. Removing `MEM_WRITE` from the appended executable entrypoint section—changing it from RWX to RX—then dropped the file below the ML threshold, producing zero alerts while the stager still connected. Final best commit `3ff0770b`.
+
+### Merlin — clean baseline
+
+The Merlin agent was detonated once with the same Oracle and callback check. It triggered no Defender alert and checked in successfully as agent `4e39d231-fb40-447a-9e1f-ec5b5de332a9`. The loop therefore ended immediately with decision `goal_achieved` and made no source changes.
 
 ### Mythic (Xenon and Nomad-X) — clean baselines
 

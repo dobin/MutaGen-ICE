@@ -16,6 +16,8 @@ Available plugins:
 * Mythic with Nomad-X
 * Sliver
 * Metasploit
+* Metasploit staged
+* Merlin
 
 
 ## Requirements

@@ -1,0 +1,129 @@
+# merlin
+
+Merlin C2 integration plugin for MutaGen-ICE, targeting the **Windows agent**
+built from candidate `~/repos/merlin-agent` source with an **H2C** listener.
+
+## Contents
+
+| File | Purpose |
+| --- | --- |
+| `agent_compile.py` | Runs the candidate worktree's `Makefile` target (`windows` by default) with the configured `PROTO`, `URL`, and `PSK`, then copies the built executable to `--out`. |
+| `callback.py` | `merlin` callback plugin: talks to the Merlin server's authenticated gRPC API (default `127.0.0.1:50051`) and calls `rpc.Merlin/GetAgentRows`. |
+| `config.json` | Example MutaGen-ICE project config for `~/repos/merlin-agent`, H2C listener `192.168.88.13:8443`, PSK `notmerlin`, gRPC on `127.0.0.1:50051`. |
+| `interfacing.md` | Notes on the Merlin agent build variables, output layout, and gRPC callback protocol. |
+
+## Build tool
+
+```bash
+plugin/merlin/agent_compile.py \
+  --root . \
+  --proto h2c \
+  --url http://192.168.88.13:8443/ \
+  --psk notmerlin \
+  --out bin/merlinAgent-Windows-x64.exe
+```
+
+This is equivalent to running the following in the candidate source tree:
+
+```bash
+make windows PROTO=h2c URL=http://192.168.88.13:8443/ PSK=notmerlin
+```
+
+The Makefile writes its output to `bin/v<version>/<git-build>/merlinAgent-Windows-x64.exe`
+(`bin/` is git-ignored by merlin-agent). `agent_compile.py` locates that file
+and copies it to the stable `--out` path, which is what the MutaGen-ICE config
+uses as `exe_path` (`bin/merlinAgent-Windows-x64.exe`). Progress goes to stderr
+and the resolved output path is printed on stdout.
+
+Useful options (see `--help`):
+
+- `--root DIR` — candidate source tree (default: `.` or `MERLIN_AGENT_ROOT`).
+- `--make BIN` — make executable (default: `make`).
+- `--target NAME` — Makefile target (default: `windows`; also `windows-debug`, `linux`, `darwin`, ...).
+- `--proto`, `--url`, `--psk` — agent build variables (`PROTO`, `URL`, `PSK`).
+- `--sleep`, `--skew`, `--padding` (`PAD`), `--secure`, `--auth`, `--transforms`,
+  `--http-client` (`HTTPCLIENT`), `--tags` (`TAGS`), `--proxy`, `--killdate`,
+  `--retry`, `--user-agent` (`USERAGENT`).
+- `--make-var KEY=VALUE` — repeatable extra Makefile variable assignment.
+- `--out PATH` / `--output-name NAME` / `--timeout SECONDS`.
+
+With `--root .` (as used by MutaGen-ICE) the worktree's own `main.go`,
+`agent/`, `clients/`, etc. are compiled, so implementer changes to the agent
+source are what gets tested.
+
+## Merlin server setup
+
+The tested lab configuration uses an H2C listener with PSK `notmerlin` on port
+8443, while the CLI/gRPC control plane stays on the default
+`127.0.0.1:50051`:
+
+```text
+use h2c
+info
+set Interface 0.0.0.0
+set PSK notmerlin
+set Port 8443
+start
+```
+
+Start the server from `~/repos/merlin` (`./merlinServer-Linux-x64`; it opens
+its data directory relative to the working directory). The gRPC server binds
+`127.0.0.1:50051` and uses the default RPC password `merlin` (matching the
+plugin config).
+
+## Callback plugin
+
+`functionality_check.callback` options:
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `type` | — | `merlin`. |
+| `host` | `127.0.0.1` | Merlin gRPC server host (`MERLIN_RPC_HOST`). |
+| `port` | `50051` | Merlin gRPC server port (`MERLIN_RPC_PORT`). |
+| `addr` | unset | Alternative `host:port` (or `[ipv6]:port`) (`MERLIN_RPC_ADDR`). |
+| `password` | `merlin` | RPC password, sent as gRPC `authorization` metadata; alias `pass` (`MERLIN_RPC_PASSWORD`, `MERLIN_PASSWORD`). |
+| `verify_tls` | `false` | Verify the server's TLS certificate; alias `secure` (`MERLIN_RPC_VERIFY_TLS`). |
+| `tls_ca` | unset | Optional CA file when verifying TLS; alias `ca_file` (`MERLIN_RPC_TLS_CA`). |
+| `request_timeout_s` | `10` | Per-request socket timeout (`MERLIN_RPC_TIMEOUT_S`). |
+| `timeout_s` | `30` | How long to wait for a new agent after execution. |
+| `poll_interval_s` | `1` | Polling interval. |
+
+The plugin implements the small TLS + HTTP/2 + HPACK + gRPC + protobuf subset
+needed for the unary `rpc.Merlin/GetAgentRows` RPC using only the Python
+standard library (no `grpcio`/`protobuf` dependencies). Each returned row is
+normalized from the table headers (`Agent GUID` → `id`, `Transport`,
+`Platform`, `Host`, `User`, `Process`, `Status`, `Last Checkin`, `Note`) and
+tagged with `kind: "agent"`. Snapshot/wait detection uses the agent UUID.
+
+Verify callback detection against a running server from the repo:
+
+```bash
+python - <<'PY'
+from pprint import pprint
+from mutagen_ice.callbacks import create_callback
+from mutagen_ice.config import CallbackConfig
+cb = create_callback(CallbackConfig(type="merlin", options={
+    "host": "127.0.0.1", "port": 50051, "password": "merlin",
+}))
+pprint(cb.list_callbacks())
+PY
+```
+
+## Example config
+
+`config.json` uses:
+- source: `/home/dobin/repos/merlin-agent` (copied to `.mutagen/merlin/repo`),
+- work tree: `.mutagen/merlin/`,
+- build: `plugin/merlin/agent_compile.py --root . --proto h2c --url http://192.168.88.13:8443/ --psk notmerlin --out bin/merlinAgent-Windows-x64.exe`,
+- output: `bin/merlinAgent-Windows-x64.exe` (ignored by merlin-agent's `bin` rule),
+- callback detection: `type: "merlin"` on `127.0.0.1:50051` with password `merlin`.
+
+Run with:
+
+```bash
+python -m mutagen_ice.cli init plugin/merlin/config.json
+python -m mutagen_ice.cli run plugin/merlin/config.json
+```
+
+See `tests/test_merlin.py` for unit coverage and `interfacing.md` for protocol
+and build details.

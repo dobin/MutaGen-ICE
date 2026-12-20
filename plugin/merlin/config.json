@@ -1,0 +1,55 @@
+{
+  "project_id": "merlin",
+
+  "source_path": "/home/dobin/repos/merlin-agent",
+  "repo_path": "/home/dobin/repos/Mutagen-ICE/.mutagen/merlin/repo",
+  "work_dir": "/home/dobin/repos/Mutagen-ICE/.mutagen/merlin",
+
+  "build_command": [
+    "/home/dobin/repos/Mutagen-ICE/plugin/merlin/agent_compile.py",
+    "--root", ".",
+    "--proto", "h2c",
+    "--url", "http://192.168.88.13:8443/",
+    "--psk", "notmerlin",
+    "--out", "bin/merlinAgent-Windows-x64.exe"
+  ],
+  "exe_path": "bin/merlinAgent-Windows-x64.exe",
+
+  "oracle_command": [
+    "python3", "/home/dobin/repos/detonate.py",
+    "--file", "{exe}",
+    "--server", "http://windev.lan:8080",
+    "--json"
+  ],
+
+  "functionality_check": {
+    "enabled": true,
+    "droppath": "C:\\rededr\\data",
+    "runtime_s": 10,
+    "timeout_s": 120,
+    "require_callback": true,
+    "callback": {
+      "type": "merlin",
+      "timeout_s": 60,
+      "poll_interval_s": 1,
+      "host": "127.0.0.1",
+      "port": 50051,
+      "password": "merlin",
+      "verify_tls": false,
+      "request_timeout_s": 10
+    }
+  },
+
+  "base_ref": "HEAD",
+  "max_iterations": 5,
+  "analyst_agent": "analyst",
+  "implementer_agent": "implementer",
+
+  "copy_exclude": [
+    ".git", "bin", "agent/data", ".idea", "dist",
+    "__pycache__", "*.pyc", "*.pyo", ".pytest_cache", "*.log"
+  ],
+
+  "threat_intel": true,
+  "threat_intel_url": "https://defendersearch.r00ted.ch/api/threat"
+}

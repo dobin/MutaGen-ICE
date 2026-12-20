@@ -19,6 +19,8 @@ Available plugins:
 * Metasploit staged
 * Merlin
 
+Results: [overview.md](https://github.com/dobin/MutaGen-ICE/blob/master/artefacts/overview.md). 
+
 
 ## Requirements
 

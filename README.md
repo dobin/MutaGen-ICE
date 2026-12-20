@@ -68,7 +68,7 @@ We need to create a config to set the required options to do all of above. Speci
 
 Just let your LLM agent create the config. Prompt in your `Mutagen-ICE` repo directory: 
 ```
-Create a config.json for C2 located in ~/C2.
+Create a plugin and config in plugin/c2/ for the C2 located in ~/C2.
 Test it. 
 ```
 

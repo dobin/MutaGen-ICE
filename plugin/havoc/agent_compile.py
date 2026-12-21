@@ -15,7 +15,7 @@ then restored automatically (use ``--keep-source`` to leave it in place).
 The tool authenticates to Havoc like the GUI client, requests a stageless
 Demon build for the selected HTTP listener, receives the compiled executable
 from the teamserver's Gate.Stageless response, and writes it to ``--out``.
-No third-party Python packages are required.
+Requires the ``websockets`` package (see ``requirements.txt``).
 """
 
 from __future__ import annotations

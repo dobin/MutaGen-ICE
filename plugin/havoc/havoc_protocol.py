@@ -3,8 +3,8 @@
 This module has no MutaGen-ICE imports so it can be shared by the callback
 plugin (``callback.py``) and the standalone build tool (``agent_compile.py``).
 It implements the subset of Havoc's package protocol needed to authenticate,
-observe Demon sessions and request a payload build, plus a small standard
-library-only WebSocket client (Havoc's teamserver speaks wss://).
+observe Demon sessions and request a payload build. The transport uses the
+``websockets`` sync client for Havoc's wss:// teamserver endpoint.
 
 Havoc package format (see ``client/src/Havoc/Packager.cc``)::
 
@@ -16,17 +16,20 @@ Havoc package format (see ``client/src/Havoc/Packager.cc``)::
 
 from __future__ import annotations
 
-import base64
 import hashlib
 import json
-import os
-import socket
 import ssl
-import struct
 import time
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlsplit
+
+from websockets.exceptions import (
+    ConnectionClosed,
+    InvalidHandshake,
+    WebSocketException,
+)
+from websockets.sync.client import ClientConnection, connect as ws_connect
 
 
 # ---------------------------------------------------------------------------
@@ -59,8 +62,6 @@ SESSION_MARK_AS_DEAD = 0x5
 EVENT_SERVICE = 0x9
 EVENT_TEAMSERVER = 0x10
 TEAMSERVER_PROFILE = 0x2
-
-WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
 
 class HavocError(RuntimeError):
@@ -315,7 +316,7 @@ def summarize_session(info: dict[str, Any]) -> dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
-# Minimal WebSocket client (RFC 6455) using only the standard library
+# WebSocket client (RFC 6455 via the ``websockets`` sync client)
 # ---------------------------------------------------------------------------
 
 
@@ -328,10 +329,7 @@ class HavocWebSocket:
     timeout: float = 10.0
 
     def __post_init__(self) -> None:
-        self._sock: socket.socket | None = None
-        self._buf = bytearray()
-        self._frag_opcode: int | None = None
-        self._frag_data = bytearray()
+        self._conn: ClientConnection | None = None
 
     # -- connection lifecycle -------------------------------------------------
 
@@ -342,119 +340,78 @@ class HavocWebSocket:
             path = "/" + path
         return f"{scheme}://{host}:{int(port)}{path}"
 
-    def _parse_url(self) -> tuple[str, int, str]:
+    def _normalize_url(self) -> str:
         parsed = urlsplit(self.url)
         scheme = parsed.scheme.lower()
-        if scheme in ("https", "wss"):
-            secure = True
-        elif scheme in ("http", "ws"):
-            secure = False
-        else:
+        if scheme in ("https", "http"):
+            parsed = parsed._replace(scheme="wss" if scheme == "https" else "ws")
+            scheme = parsed.scheme
+        if scheme not in ("wss", "ws"):
             raise HavocConnectionError(
                 f"unsupported Havoc URL scheme {parsed.scheme!r}; use ws:// or wss://"
             )
-        host = parsed.hostname
-        if not host:
+        if not parsed.hostname:
             raise HavocConnectionError(f"invalid Havoc URL: {self.url!r}")
-        port = parsed.port or (443 if secure else 80)
-        path = parsed.path or "/havoc/"
-        if parsed.query:
-            path += "?" + parsed.query
-        return host, port, path
+        if not parsed.path:
+            parsed = parsed._replace(path="/havoc/")
+        return parsed.geturl()
+
+    def _ssl_context(self, uri: str) -> ssl.SSLContext | None:
+        if not uri.lower().startswith("wss://"):
+            return None
+        context = ssl.create_default_context()
+        if not self.verify_tls:
+            context.check_hostname = False
+            context.verify_mode = ssl.CERT_NONE
+        return context
 
     def connect(self) -> "HavocWebSocket":
-        host, port, path = self._parse_url()
-        secure = self.url.lower().startswith(("wss://", "https://"))
+        self.close()
         try:
-            raw = socket.create_connection((host, port), timeout=self.timeout)
-        except OSError as exc:
-            raise HavocConnectionError(
-                f"cannot connect to Havoc teamserver at {host}:{port}: {exc}"
-            ) from exc
+            uri = self._normalize_url()
+        except ValueError as exc:
+            raise HavocConnectionError(f"invalid Havoc URL {self.url!r}: {exc}") from exc
 
-        sock: socket.socket = raw
+        timeout = max(float(self.timeout), 0.05)
         try:
-            if secure:
-                context = ssl.create_default_context()
-                if not self.verify_tls:
-                    context.check_hostname = False
-                    context.verify_mode = ssl.CERT_NONE
-                sock = context.wrap_socket(sock, server_hostname=host)
-            sock.settimeout(self.timeout)
-            self._handshake(sock, host, port, path)
-        except Exception:
-            try:
-                sock.close()
-            finally:
-                if raw is not sock:
-                    try:
-                        raw.close()
-                    except OSError:
-                        pass
-            raise
-        self._sock = sock
+            self._conn = ws_connect(
+                uri,
+                ssl=self._ssl_context(uri),
+                open_timeout=timeout,
+                close_timeout=min(timeout, 1.0),
+                ping_interval=None,
+                ping_timeout=None,
+                compression=None,
+                max_size=None,
+                proxy=None,
+                user_agent_header="mutagen-ice/1.0",
+            )
+        except InvalidHandshake as exc:
+            raise HavocConnectionError(
+                f"Havoc WebSocket handshake failed at {self.url}: {exc}"
+            ) from exc
+        except TimeoutError as exc:
+            raise HavocConnectionError(
+                f"timed out connecting to Havoc teamserver at {self.url}"
+            ) from exc
+        except (OSError, ssl.SSLError, WebSocketException, ValueError) as exc:
+            raise HavocConnectionError(
+                f"cannot connect to Havoc teamserver at {self.url}: {exc}"
+            ) from exc
         return self
 
-    def _handshake(self, sock: socket.socket, host: str, port: int, path: str) -> None:
-        key = base64.b64encode(os.urandom(16)).decode("ascii")
-        expected_accept = base64.b64encode(
-            hashlib.sha1((key + WS_GUID).encode("ascii")).digest()
-        ).decode("ascii")
-        host_header = host if port in (80, 443) else f"{host}:{port}"
-        request = (
-            f"GET {path} HTTP/1.1\r\n"
-            f"Host: {host_header}\r\n"
-            "Upgrade: websocket\r\n"
-            "Connection: Upgrade\r\n"
-            f"Sec-WebSocket-Key: {key}\r\n"
-            "Sec-WebSocket-Version: 13\r\n"
-            "\r\n"
-        )
-        try:
-            sock.sendall(request.encode("ascii"))
-            while b"\r\n\r\n" not in self._buf:
-                chunk = sock.recv(4096)
-                if not chunk:
-                    raise HavocConnectionError(
-                        "Havoc teamserver closed the connection during WebSocket handshake"
-                    )
-                self._buf.extend(chunk)
-        except socket.timeout as exc:
-            raise HavocConnectionError(
-                f"timed out during WebSocket handshake with {host}:{port}"
-            ) from exc
-        header_bytes = bytes(self._buf).split(b"\r\n\r\n", 1)[0]
-        del self._buf[: len(header_bytes) + 4]
-        lines = header_bytes.decode("iso-8859-1", errors="replace").split("\r\n")
-        status = lines[0] if lines else ""
-        if " 101 " not in status:
-            detail = " | ".join(lines[1:4])
-            raise HavocConnectionError(
-                f"Havoc WebSocket handshake failed: {status}"
-                + (f" ({detail})" if detail else "")
-            )
-        headers = {}
-        for line in lines[1:]:
-            if ":" in line:
-                name, value = line.split(":", 1)
-                headers[name.strip().lower()] = value.strip()
-        accept = headers.get("sec-websocket-accept")
-        if accept and accept != expected_accept:
-            raise HavocConnectionError("Havoc WebSocket handshake returned a bad accept key")
-
     def close(self) -> None:
-        sock = self._sock
-        self._sock = None
-        if sock is None:
+        conn = self._conn
+        self._conn = None
+        if conn is None:
             return
         try:
-            self._send_frame(0x8, b"", sock)
+            conn.close()
         except Exception:
-            pass
-        try:
-            sock.close()
-        except OSError:
-            pass
+            try:
+                conn.socket.close()
+            except Exception:
+                pass
 
     def __enter__(self) -> "HavocWebSocket":
         return self.connect()
@@ -464,150 +421,58 @@ class HavocWebSocket:
 
     @property
     def connected(self) -> bool:
-        return self._sock is not None
+        return self._conn is not None
 
-    # -- framing --------------------------------------------------------------
+    # -- messages -------------------------------------------------------------
 
-    def _send_frame(self, opcode: int, payload: bytes, sock: socket.socket | None = None) -> None:
-        target = sock or self._sock
-        if target is None:
-            raise HavocConnectionError("WebSocket is not connected")
-        length = len(payload)
-        header = bytearray([0x80 | (opcode & 0x0F)])
-        if length < 126:
-            header.append(0x80 | length)
-        elif length < 65536:
-            header.append(0x80 | 126)
-            header.extend(struct.pack("!H", length))
-        else:
-            header.append(0x80 | 127)
-            header.extend(struct.pack("!Q", length))
-        mask = os.urandom(4)
-        header.extend(mask)
-        masked = bytes(b ^ mask[i % 4] for i, b in enumerate(payload))
-        try:
-            target.sendall(bytes(header) + masked)
-        except OSError as exc:
-            self._sock = None
-            raise HavocConnectionError(f"failed to send WebSocket frame: {exc}") from exc
+    def _connection(self, *, closed_error: type[HavocError]) -> ClientConnection:
+        conn = self._conn
+        if conn is None:
+            raise closed_error("WebSocket is not connected")
+        return conn
 
     def send_binary(self, payload: bytes) -> None:
-        self._send_frame(0x2, payload)
+        conn = self._connection(closed_error=HavocConnectionError)
+        try:
+            conn.send(bytes(payload))
+        except ConnectionClosed as exc:
+            self._conn = None
+            raise HavocConnectionClosed(
+                f"failed to send WebSocket frame: {exc}"
+            ) from exc
+        except (OSError, WebSocketException, TimeoutError) as exc:
+            self._conn = None
+            raise HavocConnectionError(
+                f"failed to send WebSocket frame: {exc}"
+            ) from exc
 
     def send_json(self, package: Any) -> None:
         data = json.dumps(package, separators=(",", ":")).encode("utf-8")
         self.send_binary(data)
 
-    def _parse_frame(self) -> tuple[int, bool, bytes] | None:
-        buf = self._buf
-        if len(buf) < 2:
-            return None
-        b1, b2 = buf[0], buf[1]
-        fin = bool(b1 & 0x80)
-        opcode = b1 & 0x0F
-        masked = bool(b2 & 0x80)
-        length = b2 & 0x7F
-        offset = 2
-        if length == 126:
-            if len(buf) < offset + 2:
-                return None
-            length = struct.unpack("!H", bytes(buf[offset : offset + 2]))[0]
-            offset += 2
-        elif length == 127:
-            if len(buf) < offset + 8:
-                return None
-            length = struct.unpack("!Q", bytes(buf[offset : offset + 8]))[0]
-            offset += 8
-        mask = None
-        if masked:
-            if len(buf) < offset + 4:
-                return None
-            mask = bytes(buf[offset : offset + 4])
-            offset += 4
-        total = offset + length
-        if len(buf) < total:
-            return None
-        payload = bytes(buf[offset:total])
-        del buf[:total]
-        if mask:
-            payload = bytes(b ^ mask[i % 4] for i, b in enumerate(payload))
-        return opcode, fin, payload
-
-    def _recv_frame(self, timeout: float) -> tuple[int, bool, bytes] | None:
-        if self._sock is None:
-            raise HavocConnectionClosed("WebSocket is not connected")
-        deadline = time.monotonic() + max(float(timeout), 0.0)
-        while True:
-            frame = self._parse_frame()
-            if frame is not None:
-                return frame
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                return None
-            # always give the socket a small positive timeout; 0 means blocking
-            self._sock.settimeout(max(min(remaining, self.timeout), 0.01))
-            try:
-                chunk = self._sock.recv(65536)
-            except socket.timeout:
-                return None
-            except OSError as exc:
-                self._sock = None
-                raise HavocConnectionClosed(f"WebSocket receive failed: {exc}") from exc
-            if not chunk:
-                self._sock = None
-                raise HavocConnectionClosed("Havoc teamserver closed the WebSocket connection")
-            self._buf.extend(chunk)
-
     def recv_binary(self, timeout: float | None = None) -> bytes | None:
         """Receive one complete binary/text message payload, or None on timeout."""
+        conn = self._connection(closed_error=HavocConnectionClosed)
         wait = self.timeout if timeout is None else float(timeout)
-        deadline = time.monotonic() + max(wait, 0.0)
-        while True:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                # Still allow buffered complete frames to be processed.
-                frame = self._parse_frame()
-                if frame is None:
-                    return None
-                opcode, fin, payload = frame
-            else:
-                result = self._recv_frame(remaining)
-                if result is None:
-                    return None
-                opcode, fin, payload = result
-
-            if opcode == 0x8:  # close
-                self._sock = None
-                reason = payload[2:].decode("utf-8", errors="replace") if len(payload) > 2 else ""
-                raise HavocConnectionClosed(
-                    "Havoc teamserver closed the WebSocket connection"
-                    + (f": {reason}" if reason else "")
-                )
-            if opcode == 0x9:  # ping -> pong
-                if self._sock is not None:
-                    self._send_frame(0xA, payload)
-                continue
-            if opcode == 0xA:  # pong
-                continue
-            if opcode in (0x1, 0x2):
-                if fin:
-                    if self._frag_opcode is not None:
-                        raise HavocProtocolError("unexpected new data frame during fragmentation")
-                    return payload
-                self._frag_opcode = opcode
-                self._frag_data = bytearray(payload)
-                continue
-            if opcode == 0x0:  # continuation
-                if self._frag_opcode is None:
-                    raise HavocProtocolError("unexpected WebSocket continuation frame")
-                self._frag_data.extend(payload)
-                if fin:
-                    combined = bytes(self._frag_data)
-                    self._frag_opcode = None
-                    self._frag_data = bytearray()
-                    return combined
-                continue
-            raise HavocProtocolError(f"unsupported WebSocket opcode: {opcode}")
+        wait = max(wait, 0.0)
+        try:
+            payload = conn.recv(timeout=wait)
+        except TimeoutError:
+            return None
+        except ConnectionClosed as exc:
+            self._conn = None
+            rcvd = getattr(exc, "rcvd", None)
+            reason = getattr(rcvd, "reason", "") if rcvd is not None else ""
+            raise HavocConnectionClosed(
+                "Havoc teamserver closed the WebSocket connection"
+                + (f": {reason}" if reason else "")
+            ) from exc
+        except (OSError, WebSocketException) as exc:
+            self._conn = None
+            raise HavocConnectionClosed(f"WebSocket receive failed: {exc}") from exc
+        if isinstance(payload, str):
+            return payload.encode("utf-8")
+        return bytes(payload)
 
     def recv_json(self, timeout: float | None = None) -> Any | None:
         payload = self.recv_binary(timeout)

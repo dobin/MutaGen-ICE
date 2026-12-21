@@ -8,10 +8,22 @@ Havoc Framework integration plugin for MutaGen-ICE, targeting Havoc's
 | File | Purpose |
 | --- | --- |
 | `callback.py` | `havoc` callback plugin: authenticates to the teamserver's `wss://host:port/havoc/` WebSocket API and tracks Demon sessions (`Session.NewSession` / `MarkAsDead`) for `functionality_check`. |
-| `havoc_protocol.py` | Shared, standard-library-only Havoc package protocol helpers and minimal WebSocket client (TLS handshake, binary frames, ping/pong, fragmentation). |
+| `havoc_protocol.py` | Shared Havoc package protocol helpers and WebSocket client built on `websockets` (TLS, binary messages, ping/pong, fragmentation). |
+| `requirements.txt` | Third-party Python dependency (`websockets`) for the callback and build tool. |
 | `agent_compile.py` | Builds a stageless Demon payload through the running teamserver (Gate.Stageless build request), optionally syncing a candidate `payloads/Demon` source tree during compilation. |
 | `config.json` | Example MutaGen-ICE project config using `~/repos/Havoc`, the `testing` HTTP listener and the default 5pider operator. |
 | `interfacing.md` | Notes on the Havoc WebSocket protocol endpoints/packages used. |
+
+## Python dependencies
+
+The callback plugin and build tool connect to the teamserver with the
+`websockets` sync client instead of implementing RFC 6455 framing themselves.
+Install its requirements into the repository virtual environment:
+
+```bash
+uv pip install --python .venv/bin/python -r plugin/havoc/requirements.txt
+# or: .venv/bin/python -m pip install -r plugin/havoc/requirements.txt
+```
 
 ## Build tool
 

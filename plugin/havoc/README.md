@@ -118,6 +118,7 @@ until the agent reports the process exited.
 | Scenario command | Notes |
 | --- | --- |
 | `shell <command...>` | Runs the command through `cmd.exe /c` on the target and captures stdout/stderr. |
+| `shellcode inject {x64\|x86} <pid\|process-name> <file>` | Reads the shellcode file on the MutaGen-ICE host and injects it into the target process. Process names are resolved with `proc grep`; numeric PIDs are used directly. |
 
 ### Local program execution (`local_program_execution`)
 
@@ -125,6 +126,17 @@ until the agent reports the process exited.
    and captures its output.
 
 Expectation: command output contains `Image Name` and `tasklist.exe`, and
+DetonatorAgent reports no EDR alerts during the full scenario runtime. Command
+success is only a precondition; alerts emitted during or shortly after
+execution fail the scenario.
+
+### Shellcode injection (`shellcode_injection`)
+
+1. `shellcode inject x64 StartMenuExperienceHost.exe data/shellcodes/print_message.bin` —
+   resolves the PID of `StartMenuExperienceHost.exe` with `proc grep` and injects the x64
+   `print_message` shellcode into that process.
+
+Expectation: command output contains `Successful injected shellcode`, and
 DetonatorAgent reports no EDR alerts during the full scenario runtime. Command
 success is only a precondition; alerts emitted during or shortly after
 execution fail the scenario.

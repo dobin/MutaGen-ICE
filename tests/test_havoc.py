@@ -133,11 +133,21 @@ def test_havoc_callback_registered_and_example_config_loads():
     assert cfg.exe_path == "dist/demon.x64.exe"
     assert cfg.c2_scenarios is not None
     assert cfg.c2_scenarios.callback.type == "havoc"
-    assert [s.name for s in cfg.c2_scenarios.scenarios] == ["local_program_execution"]
-    local = cfg.c2_scenarios.scenarios[0]
+    assert [s.name for s in cfg.c2_scenarios.scenarios] == [
+        "local_program_execution",
+        "shellcode_injection",
+    ]
+    local, inject = cfg.c2_scenarios.scenarios
     assert local.commands == ["shell tasklist.exe"]
     assert local.expect_contains == ["Image Name", "tasklist.exe"]
     assert local.timeout_s == 30
+    assert inject.commands == [
+        "shellcode inject x64 StartMenuExperienceHost.exe "
+        "/home/dobin/repos/Mutagen-ICE/data/shellcodes/print_message.bin"
+    ]
+    assert inject.expect_contains == ["Successful injected shellcode"]
+    assert inject.timeout_s == 30
+    assert (REPO_ROOT / "data" / "shellcodes" / "print_message.bin").is_file()
     assert cfg.build_command and cfg.build_command[0].endswith("agent_compile.py")
     assert "--listener" in cfg.build_command
     assert cfg.build_command[cfg.build_command.index("--listener") + 1] == "testing"
@@ -631,3 +641,170 @@ def test_havoc_execute_command_shell_waits_and_returns_output(monkeypatch):
     assert info["DemonID"] == "deadbeef"
     assert info["CommandLine"] == "shell tasklist.exe"
     assert ws.closed is True
+
+
+def test_havoc_shellcode_inject_resolves_process_name_and_sends_payload(monkeypatch):
+    module = _callback_module()
+
+    class InjectFakeWS(FakeWebSocket):
+        def send_json(self, package):
+            super().send_json(package)
+            if _is_login(package):
+                self.queue.append(_login_ok())
+                return
+            if package["Head"]["Event"] != 7 or package["Body"]["SubEvent"] != 3:
+                return
+            info = package["Body"]["Info"]
+            demon_id = info["DemonID"]
+            self.queue.append(_console_package(demon_id, {
+                "Type": "Good",
+                "Message": "Send Task to Agent [42 bytes]",
+            }))
+            if info.get("CommandID") == str(0x1010):
+                assert info["ProcCommand"] == "3"
+                assert info["Args"] == "StartMenuExperienceHost.exe"
+                self.queue.append(_console_package(demon_id, {
+                    "Type": "Info",
+                    "Message": "Found one or more processes:",
+                    "Output": (
+                        "\n   Process Name : notepad.exe\n"
+                        "   Process ID   : 999\n"
+                        "   Parent PID   : 1\n"
+                        "   Process User : LAB\\user\n"
+                        "   Process Arch : x64\n"
+                        "\n   Process Name : StartMenuExperienceHost.exe\n"
+                        "   Process ID   : 4321\n"
+                        "   Parent PID   : 100\n"
+                        "   Process User : LAB\\user\n"
+                        "   Process Arch : x64\n"
+                    ),
+                }))
+            elif info.get("CommandID") == "24":
+                assert info["Way"] == "Inject"
+                assert info["Technique"] == "default"
+                assert info["PID"] == "4321"
+                assert info["Arch"] == "x64"
+                self.queue.append(_console_package(demon_id, {
+                    "Type": "Good",
+                    "Message": "Successful injected shellcode",
+                }))
+
+    ws = InjectFakeWS("")
+    _install_fake_ws(monkeypatch, module, [ws])
+    client = create_callback(CallbackConfig(
+        type="havoc",
+        timeout_s=1,
+        poll_interval_s=0.01,
+        options={
+            "host": "127.0.0.1",
+            "port": 40056,
+            "username": "5pider",
+            "password": "password1234",
+            "sync_timeout_s": 0.01,
+            "drain_timeout_s": 0.01,
+        },
+    ))
+    shellcode_path = REPO_ROOT / "data" / "shellcodes" / "print_message.bin"
+    command = f"shellcode inject x64 StartMenuExperienceHost.exe {shellcode_path}"
+    result = client.execute_command("deadbeef", command, timeout_s=1)
+    assert result["ok"] is True
+    assert "Successful injected shellcode" in result["output"]
+    assert result["message"] == "Successful injected shellcode"
+    assert result["pid"] == 4321
+    assert result["arch"] == "x64"
+    assert result["target"] == "StartMenuExperienceHost.exe"
+    assert result["shellcode_size"] == shellcode_path.stat().st_size
+
+    command_packages = [
+        p for p in ws.sent
+        if p["Head"]["Event"] == 7 and p["Body"]["SubEvent"] == 3
+    ]
+    assert len(command_packages) == 2
+    grep_info = command_packages[0]["Body"]["Info"]
+    inject_info = command_packages[1]["Body"]["Info"]
+    assert grep_info["CommandLine"] == "proc grep StartMenuExperienceHost.exe"
+    assert inject_info["CommandLine"] == command
+    assert inject_info["Binary"] == base64.b64encode(shellcode_path.read_bytes()).decode()
+    assert inject_info["PID"] == "4321"
+    assert ws.closed is True
+
+
+def test_havoc_shellcode_inject_numeric_pid_skips_process_lookup(monkeypatch):
+    module = _callback_module()
+
+    class DirectInjectWS(FakeWebSocket):
+        def send_json(self, package):
+            super().send_json(package)
+            if _is_login(package):
+                self.queue.append(_login_ok())
+                return
+            if package["Head"]["Event"] == 7 and package["Body"]["SubEvent"] == 3:
+                info = package["Body"]["Info"]
+                self.queue.append(_console_package(info["DemonID"], {
+                    "Type": "Good",
+                    "Message": "Send Task to Agent [42 bytes]",
+                }))
+                self.queue.append(_console_package(info["DemonID"], {
+                    "Type": "Good",
+                    "Message": "Successful injected shellcode",
+                }))
+
+    ws = DirectInjectWS("")
+    _install_fake_ws(monkeypatch, module, [ws])
+    client = create_callback(CallbackConfig(
+        type="havoc",
+        timeout_s=1,
+        poll_interval_s=0.01,
+        options={
+            "host": "127.0.0.1",
+            "port": 40056,
+            "username": "5pider",
+            "password": "password1234",
+            "sync_timeout_s": 0.01,
+            "drain_timeout_s": 0.01,
+        },
+    ))
+    shellcode_path = REPO_ROOT / "data" / "shellcodes" / "print_message.bin"
+    result = client.execute_command(
+        "deadbeef",
+        f"shellcode inject x64 1337 {shellcode_path}",
+        timeout_s=1,
+    )
+    assert result["ok"] is True
+    assert result["pid"] == 1337
+    command_packages = [
+        p for p in ws.sent
+        if p["Head"]["Event"] == 7 and p["Body"]["SubEvent"] == 3
+    ]
+    assert len(command_packages) == 1
+    assert command_packages[0]["Body"]["Info"]["PID"] == "1337"
+
+
+def test_havoc_command_parser_and_proc_grep_output_parser():
+    callback = _callback_module()
+
+    with pytest.raises(CallbackError, match="empty Havoc scenario command"):
+        callback.build_havoc_command("   ")
+    with pytest.raises(CallbackError, match="requires a subcommand"):
+        callback.build_havoc_command("shellcode")
+    with pytest.raises(CallbackError, match="supported: inject"):
+        callback.build_havoc_command("shellcode spawn x64 /tmp/x.bin")
+    with pytest.raises(CallbackError, match="shellcode inject usage"):
+        callback.build_havoc_command("shellcode inject x64 StartMenuExperienceHost.exe")
+    with pytest.raises(CallbackError, match="arch must be x64 or x86"):
+        callback.build_havoc_command("shellcode inject arm64 123 /tmp/x.bin")
+
+    entries = callback.parse_proc_grep_output(
+        "\n   Process Name : StartMenuExperienceHost.exe\n"
+        "   Process ID   : 4321\n"
+        "   Parent PID   : 100\n"
+        "   Process User : LAB\\user\n"
+        "   Process Arch : x64\n"
+    )
+    assert entries == [{
+        "name": "StartMenuExperienceHost.exe",
+        "pid": 4321,
+        "ppid": 100,
+        "user": "LAB\\user",
+        "arch": "x64",
+    }]

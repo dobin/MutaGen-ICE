@@ -74,6 +74,39 @@ Demon `proc create` command:
 agent sends `DEMON_COMMAND_JOB_DIED`; the teamserver forwards an empty `{}`
 console payload that marks command completion.
 
+## Shellcode injection
+
+`shellcode inject x64 <pid> <file>` sends a `Session.SendCommand` package with
+`CommandID` `24` (`COMMAND_INJECT_SHELLCODE`):
+
+```json
+{
+  "Head": {"Event": 7, "User": "5pider", "Time": "...", "OneTime": ""},
+  "Body": {
+    "SubEvent": 3,
+    "Info": {
+      "TaskID": "A1B2C3D4",
+      "DemonID": "deadbeef",
+      "CommandLine": "shellcode inject x64 4321 /path/to/shellcode.bin",
+      "CommandID": "24",
+      "Way": "Inject",
+      "Technique": "default",
+      "Binary": "<base64 shellcode>",
+      "Arguments": "",
+      "PID": "4321",
+      "Arch": "x64"
+    }
+  }
+}
+```
+
+The plugin reads the shellcode file locally. When the target is a process name
+rather than a numeric PID, it first sends `proc grep <name>` (`CommandID`
+`4112` / `0x1010`, `ProcCommand` `3`) and parses the `Process Name` /
+`Process ID` / `Process Arch` blocks from the returned console output. The
+teamserver replies with `Successful injected shellcode` on success or an
+`Error` console message on failure.
+
 ## Build request
 
 The teamserver builds Demon from `<server-cwd>/payloads/Demon`, using the

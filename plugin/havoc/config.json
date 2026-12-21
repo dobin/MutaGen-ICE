@@ -70,6 +70,15 @@
         ],
         "expect_contains": ["Image Name", "tasklist.exe"],
         "timeout_s": 30
+      },
+      {
+        "name": "shellcode_injection",
+        "description": "Inject the print_message shellcode into StartMenuExperienceHost.exe through the Havoc Demon agent",
+        "commands": [
+          "shellcode inject x64 StartMenuExperienceHost.exe /home/dobin/repos/Mutagen-ICE/data/shellcodes/print_message.bin"
+        ],
+        "expect_contains": ["Successful injected shellcode"],
+        "timeout_s": 30
       }
     ]
   },

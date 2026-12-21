@@ -33,13 +33,14 @@ fail the scenario.
 
 ## Remote program execution (`remote_program_execution`)
 
-1. `execute-pe <local tasklist.exe>` — uploads the PE, converts it to shellcode
+1. `execute-pe <local hello.exe>` — uploads the PE, converts it to shellcode
    on the server, and executes it via the spawn-to process (`ExecutePE` RPC).
-   The scenario uses the local copy at
-   `/home/dobin/.wine/drive_c/windows/system32/tasklist.exe` because the
-   callback plugin reads the PE file from the MutaGen-ICE host before uploading.
+   The scenario uses the shared test fixture `tests/testdata/hello.exe`, a small
+   C program (`tests/testdata/hello.c`) cross-compiled with MinGW-w64
+   (`tests/testdata/build_hello.sh`). The callback plugin reads the PE file from
+   the MutaGen-ICE host before uploading.
 
-Expectation: command output contains `Image Name` and `tasklist.exe`, and
+Expectation: command output contains `hello world from mingw`, and
 DetonatorAgent reports no EDR alerts during the full scenario runtime. Command
 success is only a precondition; alerts emitted during or shortly after execution
 fail the scenario.
@@ -53,6 +54,8 @@ Notes:
 - The Merlin server needs an H2C listener on port 8443 (PSK `notmerlin`) before
   running scenarios; create/start it from `merlinCLI` after every server restart.
 - `execute-pe` converts the PE to shellcode with Donut and injects it into the
-  spawn-to process. Use a native Windows PE: Wine builtin executables such as
-  `tasklist.exe` can hang when converted/injected, even though `shell`/`run`
-  execute them normally.
+  spawn-to process. Use a native Windows PE such as `tests/testdata/hello.exe`;
+  Wine builtin executables such as `tasklist.exe` can hang when
+  converted/injected, even though `shell`/`run` execute them normally.
+- Rebuild the shared helper PE with `tests/testdata/build_hello.sh` after
+  editing `tests/testdata/hello.c` (requires `x86_64-w64-mingw32-gcc`).

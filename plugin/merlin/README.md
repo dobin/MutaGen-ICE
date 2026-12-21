@@ -147,9 +147,9 @@ The Merlin callback integration supports Merlin scenarios using Merlin CLI synta
     },
     {
       "name": "remote_program_execution",
-      "description": "Upload tasklist.exe and execute it via the spawn-to process with execute-pe",
-      "commands": ["execute-pe /home/dobin/.wine/drive_c/windows/system32/tasklist.exe"],
-      "expect_contains": ["Image Name", "tasklist.exe"]
+      "description": "Upload the mingw hello-world PE and execute it via the spawn-to process with execute-pe",
+      "commands": ["execute-pe /home/dobin/repos/Mutagen-ICE/tests/testdata/hello.exe"],
+      "expect_contains": ["hello world from mingw"]
     }
   ]
 }

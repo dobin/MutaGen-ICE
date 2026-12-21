@@ -7,7 +7,7 @@ Havoc Framework integration plugin for MutaGen-ICE, targeting Havoc's
 
 | File | Purpose |
 | --- | --- |
-| `callback.py` | `havoc` callback plugin: authenticates to the teamserver's `wss://host:port/havoc/` WebSocket API and tracks Demon sessions (`Session.NewSession` / `MarkAsDead`) for `functionality_check`. |
+| `callback.py` | `havoc` callback plugin: authenticates to the teamserver's `wss://host:port/havoc/` WebSocket API, tracks Demon sessions (`Session.NewSession` / `MarkAsDead`) for `functionality_check`, and executes scenario commands (`shell ...`) for `c2_scenarios`. |
 | `havoc_protocol.py` | Shared Havoc package protocol helpers and WebSocket client built on `websockets` (TLS, binary messages, ping/pong, fragmentation). |
 | `requirements.txt` | Third-party Python dependency (`websockets`) for the callback and build tool. |
 | `agent_compile.py` | Builds a stageless Demon payload through the running teamserver (Gate.Stageless build request), optionally syncing a candidate `payloads/Demon` source tree during compilation. |
@@ -103,8 +103,31 @@ The integration authenticates as a Havoc operator, processes the teamserver's
 event replay and live `Session` packages, and returns active Demon sessions with
 a safe summary (`id` = `NameID`, host/user/process/OS/IP/listener/check-in
 fields). It never includes `Encryption` (`AESKey`/`AESIv`). A connection is
-closed after each one-shot snapshot and after a `wait_for_new_callback` cycle
-so the operator login stays free for the build tool's own WebSocket login.
+closed after each one-shot snapshot, `wait_for_new_callback` cycle and command
+execution so the operator login stays free for the build tool's own WebSocket
+login.
+
+## Scenarios
+
+Configured in `plugin/havoc/config.json` under `c2_scenarios`. The callback
+plugin implements Havoc's Demon console `shell <command...>` command by sending
+the same `Session.SendCommand` package as the Havoc client (a piped
+`cmd.exe /c <command>` process), then collects `Session.Output` console events
+until the agent reports the process exited.
+
+| Scenario command | Notes |
+| --- | --- |
+| `shell <command...>` | Runs the command through `cmd.exe /c` on the target and captures stdout/stderr. |
+
+### Local program execution (`local_program_execution`)
+
+1. `shell tasklist.exe` — executes `tasklist.exe` through the Havoc Demon agent
+   and captures its output.
+
+Expectation: command output contains `Image Name` and `tasklist.exe`, and
+DetonatorAgent reports no EDR alerts during the full scenario runtime. Command
+success is only a precondition; alerts emitted during or shortly after
+execution fail the scenario.
 
 ## Example config
 

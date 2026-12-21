@@ -131,6 +131,13 @@ def test_havoc_callback_registered_and_example_config_loads():
     assert check.callback.options["password"] == "password1234"
     assert check.callback.options["path"] == "/havoc/"
     assert cfg.exe_path == "dist/demon.x64.exe"
+    assert cfg.c2_scenarios is not None
+    assert cfg.c2_scenarios.callback.type == "havoc"
+    assert [s.name for s in cfg.c2_scenarios.scenarios] == ["local_program_execution"]
+    local = cfg.c2_scenarios.scenarios[0]
+    assert local.commands == ["shell tasklist.exe"]
+    assert local.expect_contains == ["Image Name", "tasklist.exe"]
+    assert local.timeout_s == 30
     assert cfg.build_command and cfg.build_command[0].endswith("agent_compile.py")
     assert "--listener" in cfg.build_command
     assert cfg.build_command[cfg.build_command.index("--listener") + 1] == "testing"
@@ -533,3 +540,94 @@ def test_havoc_synced_source_round_trip(tmp_path):
         assert (target / "src" / "Demon.c").read_text() == "// candidate"
     # keep=True leaves the synced source in place
     assert (target / "src" / "Demon.c").read_text() == "// candidate"
+
+
+def _console_package(demon_id: str, payload) -> dict:
+    encoded = base64.b64encode(json.dumps(payload).encode()).decode()
+    return _pkg(7, 4, {
+        "DemonID": demon_id,
+        "CommandID": "128",
+        "Output": encoded,
+    })
+
+
+def test_havoc_shell_command_package_matches_client_protocol():
+    callback = _callback_module()
+
+    assert callback.build_havoc_command("  shell tasklist.exe /FO CSV ") == "shell tasklist.exe /FO CSV"
+    with pytest.raises(CallbackError, match="empty Havoc scenario command"):
+        callback.build_havoc_command("   ")
+    with pytest.raises(CallbackError, match="requires a command argument"):
+        callback.build_havoc_command("shell")
+    with pytest.raises(CallbackError, match="unsupported Havoc scenario command"):
+        callback.build_havoc_command("ls /")
+
+    package = callback.make_shell_command_package(
+        "5pider", "deadbeef", "shell tasklist.exe", "A1B2C3D4"
+    )
+    assert package["Head"]["Event"] == 7
+    assert package["Head"]["User"] == "5pider"
+    assert package["Body"]["SubEvent"] == 3
+    info = package["Body"]["Info"]
+    assert info["TaskID"] == "A1B2C3D4"
+    assert info["CommandLine"] == "shell tasklist.exe"
+    assert info["DemonID"] == "deadbeef"
+    assert info["CommandID"] == str(0x1010)
+    assert info["ProcCommand"] == "4"
+    fields = info["Args"].split(";")
+    assert fields[:4] == ["0", "FALSE", "TRUE", r"c:\windows\system32\cmd.exe"]
+    assert base64.b64decode(fields[4]).decode() == "/c tasklist.exe"
+
+
+def test_havoc_execute_command_shell_waits_and_returns_output(monkeypatch):
+    module = _callback_module()
+
+    class ShellFakeWS(FakeWebSocket):
+        def send_json(self, package):
+            super().send_json(package)
+            if _is_login(package):
+                self.queue.append(_login_ok())
+            elif package["Head"]["Event"] == 7 and package["Body"]["SubEvent"] == 3:
+                info = package["Body"]["Info"]
+                demon_id = info["DemonID"]
+                self.queue.append(_console_package(demon_id, {
+                    "Type": "Good",
+                    "Message": "Received Output [35 bytes]:",
+                    "Output": "Image Name    PID Session Name\n" + "tasklist.exe  123 Console\n",
+                }))
+                self.queue.append(_console_package(demon_id, {}))
+
+    ws = ShellFakeWS("")
+    _install_fake_ws(monkeypatch, module, [ws])
+    client = create_callback(CallbackConfig(
+        type="havoc",
+        timeout_s=1,
+        poll_interval_s=0.01,
+        options={
+            "host": "127.0.0.1",
+            "port": 40056,
+            "username": "5pider",
+            "password": "password1234",
+            "sync_timeout_s": 0.01,
+            "drain_timeout_s": 0.01,
+        },
+    ))
+    result = client.execute_command("deadbeef", "shell tasklist.exe", timeout_s=1)
+    assert result["ok"] is True
+    assert "Image Name" in result["output"]
+    assert "tasklist.exe" in result["output"]
+    assert result["stdout"] == result["output"]
+    assert result["stderr"] == ""
+    assert result["completed"] is True
+    assert result["task_id"]
+
+    shell_packages = [
+        p for p in ws.sent
+        if p["Head"]["Event"] == 7 and p["Body"]["SubEvent"] == 3
+    ]
+    assert len(shell_packages) == 1
+    info = shell_packages[0]["Body"]["Info"]
+    assert info["TaskID"] == result["task_id"]
+    assert info["DemonID"] == "deadbeef"
+    assert info["CommandLine"] == "shell tasklist.exe"
+    assert ws.closed is True

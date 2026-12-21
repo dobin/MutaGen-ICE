@@ -57,6 +57,23 @@
     "__pycache__", "*.pyc", "*.pyo", ".pytest_cache", "*.log"
   ],
 
+  "c2_scenarios": {
+    "enabled": true,
+    "runtime_s": 60,
+    "timeout_s": 120,
+    "scenarios": [
+      {
+        "name": "local_program_execution",
+        "description": "Execute tasklist.exe through the Havoc Demon agent using shell",
+        "commands": [
+          "shell tasklist.exe"
+        ],
+        "expect_contains": ["Image Name", "tasklist.exe"],
+        "timeout_s": 30
+      }
+    ]
+  },
+
   "threat_intel": true,
   "threat_intel_url": "https://defendersearch.r00ted.ch/api/threat"
 }

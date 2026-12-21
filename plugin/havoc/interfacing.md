@@ -11,6 +11,8 @@ the same JSON "package" protocol.
 | Login result | `Event = 0x1`, `SubEvent = 0x1` (success) or `0x2` (error, `Info.Message`) | — |
 | Snapshot | Immediately after auth, server replays its event list and emits `Session.NewSession` (`Event=0x7, SubEvent=0x1`) for every active agent | — |
 | Session events | `Event=0x7`, `SubEvent=1` new session, `SubEvent=5` mark dead/alive (`Info.AgentID`, `Info.Marked`), `SubEvent=2` remove | — |
+| Send command | `Event=0x7`, `SubEvent=0x3`, `Info={TaskID, CommandLine, DemonID, CommandID, ProcCommand, Args}` | Authenticated operator |
+| Command output | `Event=0x7`, `SubEvent=0x4`, `Info={DemonID, CommandID, Output}` where `Output` is base64 JSON (`Type`, `Message`, `Output`, `MiscType`, `MiscData`) | — |
 | Build request | `Event=0x5` (Gate), `SubEvent=0x2` (Stageless), `Head.OneTime="true"`, `Info={AgentType:"Demon", Listener, Arch, Format, Config}` | Authenticated operator |
 | Build response | `Event=0x5`, `SubEvent=0x2`: console messages `{MessageType, Message}` then `{PayloadArray: base64, Format, FileName}` | — |
 
@@ -42,6 +44,35 @@ closing.
 deliberately omitted from the returned summary. The server currently sets
 `Listener` to `"null"` in the new-session event; callback plugin users should
 not rely on it for filtering.
+
+## Shell command
+
+The Havoc client's `shell <cmd...>` command spawns a piped process through the
+Demon `proc create` command:
+
+```json
+{
+  "Head": {"Event": 7, "User": "5pider", "Time": "...", "OneTime": ""},
+  "Body": {
+    "SubEvent": 3,
+    "Info": {
+      "TaskID": "A1B2C3D4",
+      "CommandLine": "shell tasklist.exe",
+      "DemonID": "deadbeef",
+      "CommandID": "4112",
+      "ProcCommand": "4",
+      "Args": "0;FALSE;TRUE;c:\\windows\\system32\\cmd.exe;<base64('/c tasklist.exe')>"
+    }
+  }
+}
+```
+
+`CommandID` `4112` is `DEMON_COMMAND_PROC` (`0x1010`) and `ProcCommand` `4` is
+`proc create`. Output chunks arrive as `Session.Output` events with
+`CommandID="128"` (`HAVOC_CONSOLE_MESSAGE`) and base64 JSON payloads whose
+`Output` field contains the process stdout. When the piped process exits the
+agent sends `DEMON_COMMAND_JOB_DIED`; the teamserver forwards an empty `{}`
+console payload that marks command completion.
 
 ## Build request
 

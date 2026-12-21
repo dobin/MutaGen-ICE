@@ -16,8 +16,10 @@ Havoc package format (see ``client/src/Havoc/Packager.cc``)::
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
+import secrets
 import ssl
 import time
 from dataclasses import dataclass
@@ -62,6 +64,12 @@ SESSION_MARK_AS_DEAD = 0x5
 EVENT_SERVICE = 0x9
 EVENT_TEAMSERVER = 0x10
 TEAMSERVER_PROFILE = 0x2
+
+# Demon command IDs (teamserver/pkg/agent/commands.go and Packager.cc).
+COMMAND_ID_PROC = 0x1010
+PROC_COMMAND_CREATE = 0x4
+COMMAND_ID_CONSOLE_MESSAGE = 0x80
+SHELL_PROGRAM = r"c:\windows\system32\cmd.exe"
 
 
 class HavocError(RuntimeError):
@@ -146,6 +154,81 @@ def make_build_package(
         user=str(username),
         one_time="true",
     )
+
+
+def make_task_id() -> str:
+    """Return an 8-character uppercase hex task ID, as Havoc's client generates."""
+    return secrets.token_hex(4).upper()
+
+
+def parse_shell_command(command_line: str) -> tuple[str, str]:
+    """Validate a Havoc ``shell <command...>`` line.
+
+    Returns the normalized command line and the command passed to ``cmd.exe``.
+    """
+    line = str(command_line).strip()
+    if not line:
+        raise ValueError("empty Havoc scenario command")
+    parts = line.split(None, 1)
+    verb = parts[0].lower()
+    if verb != "shell":
+        raise ValueError(
+            f"unsupported Havoc scenario command {parts[0]!r}; supported: shell"
+        )
+    if len(parts) < 2 or not parts[1].strip():
+        raise ValueError("Havoc 'shell' requires a command argument")
+    return line, parts[1].strip()
+
+
+def make_shell_command_package(
+    username: str,
+    demon_id: str,
+    command_line: str,
+    task_id: str | None = None,
+) -> dict[str, Any]:
+    """Build the ``Session.SendCommand`` package for a Demon ``shell`` command.
+
+    Mirrors the Havoc client's ``shell`` handler: spawn ``cmd.exe /c <args>``
+    through the ``proc create`` command with output piped back to the agent.
+    """
+    line, shell_command = parse_shell_command(command_line)
+    task_id = str(task_id) if task_id is not None else make_task_id()
+    encoded_args = base64.b64encode(("/c " + shell_command).encode("utf-8")).decode("ascii")
+    proc_args = f"0;FALSE;TRUE;{SHELL_PROGRAM};{encoded_args}"
+    return make_package(
+        EVENT_SESSION,
+        SESSION_SEND_COMMAND,
+        {
+            "TaskID": task_id,
+            "CommandLine": line,
+            "DemonID": str(demon_id),
+            "CommandID": str(COMMAND_ID_PROC),
+            "ProcCommand": str(PROC_COMMAND_CREATE),
+            "Args": proc_args,
+        },
+        user=str(username),
+    )
+
+
+def decode_console_message(info: dict[str, Any]) -> dict[str, Any] | None:
+    """Decode a ``Session.Output`` package's base64 JSON console payload."""
+    raw = info.get("Output")
+    if not isinstance(raw, str) or not raw:
+        return None
+    try:
+        data = base64.b64decode(raw)
+    except (ValueError, TypeError):
+        return None
+    text = data.decode("utf-8", errors="replace")
+    try:
+        payload = json.loads(text)
+    except ValueError:
+        return {"Output": text}
+    if isinstance(payload, dict):
+        return payload
+    if payload is None:
+        return {}
+    return {"Output": str(payload)}
 
 
 _FORMAT_ALIASES = {

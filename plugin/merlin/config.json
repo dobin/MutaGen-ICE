@@ -50,6 +50,27 @@
     "__pycache__", "*.pyc", "*.pyo", ".pytest_cache", "*.log"
   ],
 
+  "c2_scenarios": {
+    "enabled": true,
+    "runtime_s": 60,
+    "timeout_s": 120,
+    "scenarios": [
+      {
+        "name": "command_execution",
+        "description": "Run a shell command through the Merlin agent",
+        "commands": ["shell echo merlin-scenario-ok"],
+        "expect_contains": ["merlin-scenario-ok"],
+        "timeout_s": 30
+      },
+      {
+        "name": "process_injection_self",
+        "description": "Execute shellcode in the Merlin agent process; replace with execute-shellcode remote <pid> <shellcode> for remote injection",
+        "commands": ["execute-shellcode self c3"],
+        "expect_contains": ["Shellcode self method successfully executed"],
+        "timeout_s": 30
+      }
+    ]
+  },
   "threat_intel": true,
   "threat_intel_url": "https://defendersearch.r00ted.ch/api/threat"
 }

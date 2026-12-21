@@ -38,6 +38,21 @@ Configure scenarios in `config.json` under `c2_scenarios`. Detonation settings (
 - `expect_contains` (every string) and `expect_regex` are checked against combined command output.
 - Scenarios are independent and persisted per run (`scenario_runs` / `scenario_results` tables); `scenario <project>` prints each result, exits non-zero if any fail, and accepts `--scenario NAME` (repeatable) to run a subset.
 
+#### Merlin scenario commands
+
+The Merlin callback plugin translates scenario `commands` using Merlin CLI syntax into gRPC calls and polls job completion/results from the server's `GetAllJobs`/`Listen` APIs:
+
+| Scenario command | Merlin RPC | Notes |
+| --- | --- | --- |
+| `shell <command...>` | `CMD` | Runs through the agent's default shell (`%COMSPEC% /c` on Windows). |
+| `run <program> [args...]` | `CMD` | Direct process execution via the agent, no shell. `exec` is an alias. |
+| `execute-shellcode self <shellcode>` | `ExecuteShellcode` | Allocates and executes shellcode in the agent process (`<shellcode>` may be a file path, hex like `0x90,0x90`, or base64). |
+| `execute-shellcode remote <pid> <shellcode>` | `ExecuteShellcode` | `CreateRemoteThreadEx` injection into `<pid>`. Methods `RtlCreateUserThread` and `UserAPC` are also supported. |
+| `execute-assembly <file> [args] [spawnto] [spawnto args]` | `ExecuteAssembly` | Uploads a local .NET assembly, converts to shellcode, and executes/injects it via the spawn-to process. |
+| `execute-pe <file> [args] [spawnto] [spawnto args]` | `ExecutePE` | Same as `execute-assembly` for a PE file. |
+
+A failed job or non-empty agent stderr marks the scenario failed; job stdout is returned as the command output for `expect_contains`/`expect_regex`.
+
 In `config.json`, `source_path` is your original project and `init` copies it to `<work_dir>/repo` (the working copy). `exe_path` is the built executable relative to the repo root. Builds are project-specific: use whatever `build_command` your project needs (`make`, mingw, zig, ...). For an MSVC project on Windows set `"msvc": true`; `msbuild` is then found via vswhere when it is not on PATH. This lookup is skipped on Linux (and when `msvc` is false), where tools are expected on PATH.
 
 `oracle_command` is your existing harness; it is run in the worktree with `{workdir}`, `{commit}`, `{run_type}` (`exploration`|`verification`) and `{exe}` substituted, and must print one JSON object in DetonatorAgent's format (`detonate.py --json`: `status`, `detected`, `alerts`, ...). A candidate is accepted when it produces no alerts, or when its alerts differ from the baseline's alerts (compared by source/title/severity/category/detection source). `status: "error"` counts as a failed run. If the baseline is already undetected (`detected: false`, no alerts), the goal is met: the run stops immediately without invoking the analyst, and the same happens right after a candidate reaches an undetected state.

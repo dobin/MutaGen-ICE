@@ -216,13 +216,9 @@ class AdaptixC2Integration(CallbackIntegration):
                 + str(response.get("message") or response.get("error") or response)
             )
         if not wait_for_result:
-            return {
-                "ok": True,
-                "command": command,
-                "dispatched": True,
-                "raw": response,
-                "output": "",
-            }
+            return self.command_result(
+                True, command, output="", dispatched=True, raw=response
+            )
 
         wait = self.timeout_s if timeout_s is None else float(timeout_s)
         deadline = time.monotonic() + max(wait, 0.05)
@@ -248,13 +244,16 @@ class AdaptixC2Integration(CallbackIntegration):
                 output = task.get("a_text") or task.get("a_message") or ""
                 # Adaptix message types: MESSAGE_INFO=5, MESSAGE_ERROR=6, MESSAGE_SUCCESS=7.
                 ok = int(task.get("a_msg_type") or 0) != 6
-                return {
-                    "ok": ok,
-                    "command": command,
-                    "output": str(output),
-                    "message": str(task.get("a_message") or ""),
-                    "task": task,
-                }
+                message = str(task.get("a_message") or "")
+                return self.command_result(
+                    ok,
+                    command,
+                    stdout=str(output) if ok else "",
+                    stderr=message if not ok else "",
+                    message=message,
+                    output=str(output),
+                    task=task,
+                )
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise CallbackError(

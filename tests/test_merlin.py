@@ -92,6 +92,12 @@ def test_merlin_callback_registered_and_example_config_loads():
     assert check.callback.options["password"] == "merlin"
     assert check.callback.options["verify_tls"] is False
     assert check.callback.timeout_s == 60
+    assert cfg.c2_scenarios is not None
+    assert [s.name for s in cfg.c2_scenarios.scenarios] == [
+        "command_execution",
+        "process_injection_self",
+    ]
+    assert cfg.c2_scenarios.callback.type == "merlin"
 
     module = _load_agent_compile()
     parsed = module.parse_args(cfg.build_command[1:])
@@ -323,3 +329,315 @@ def test_merlin_agent_compile_runs_make_and_copies_output(tmp_path, capsys):
     ]
     captured = capsys.readouterr()
     assert str(out) in captured.out
+
+
+def _pb_int(field: int, value: int) -> bytes:
+    return _pb_varint((field << 3) | 0) + _pb_varint(value)
+
+
+def _rpc_message(level: int, message: str, error: bool = False) -> bytes:
+    data = _pb_int(1, level) + _pb_string(2, message) + _pb_string(3, "2026-12-21T00:00:00Z")
+    if error:
+        data += _pb_int(4, 1)
+    return data
+
+
+def _rpc_job(job_id: str, agent_id: str, command: str, status: str = "Complete") -> bytes:
+    return (
+        _pb_string(1, job_id)
+        + _pb_string(2, agent_id)
+        + _pb_string(3, command)
+        + _pb_string(4, "2026-12-21T00:00:00Z")
+        + (_pb_string(5, "2026-12-21T00:00:01Z") if status == "Complete" else b"")
+        + _pb_string(6, status)
+    )
+
+
+def _rpc_jobs(*jobs: bytes) -> bytes:
+    return b"".join(_pb_message(1, job) for job in jobs)
+
+
+def test_merlin_build_command_maps_execution_and_injection(tmp_path):
+    module = _callback_module()
+
+    endpoint, args, details = module.build_merlin_command("shell echo merlin-ok")
+    assert endpoint == module.CMD_ENDPOINT
+    assert args == ["shell", "echo", "merlin-ok"]
+    assert details["verb"] == "shell"
+
+    endpoint, args, details = module.build_merlin_command(
+        r"run C:\Windows\System32\cmd.exe /c whoami"
+    )
+    assert endpoint == module.CMD_ENDPOINT
+    assert args == ["run", r"C:\Windows\System32\cmd.exe", "/c", "whoami"]
+    assert details["verb"] == "run"
+
+    expected_shellcode = "kJA="  # bytes 0x90 0x90
+    endpoint, args, details = module.build_merlin_command(
+        "execute-shellcode remote 4321 0x90,0x90"
+    )
+    assert endpoint == module.EXECUTE_SHELLCODE_ENDPOINT
+    assert args == [expected_shellcode, "remote", "4321"]
+    assert details["method"] == "remote" and details["pid"] == 4321
+
+    endpoint, args, _ = module.build_merlin_command(
+        "execute-shellcode RtlCreateUserThread 777 \\x90\\x91"
+    )
+    assert endpoint == module.EXECUTE_SHELLCODE_ENDPOINT
+    assert args == ["kJE=", "rtlcreateuserthread", "777"]
+
+    endpoint, args, _ = module.build_merlin_command("execute-shellcode UserAPC 99 AQID")
+    assert endpoint == module.EXECUTE_SHELLCODE_ENDPOINT
+    assert args == ["AQID", "userapc", "99"]
+
+    shellcode_file = tmp_path / "stage.bin"
+    shellcode_file.write_bytes(b"\x01\x02\x03")
+    endpoint, args, _ = module.build_merlin_command(
+        f'execute-shellcode self "{shellcode_file}"'
+    )
+    assert endpoint == module.EXECUTE_SHELLCODE_ENDPOINT
+    assert args == ["AQID", "self"]
+
+    assembly = tmp_path / "tool.exe"
+    assembly.write_bytes(b"MZ-assembly")
+    endpoint, args, _ = module.build_merlin_command(
+        f'execute-assembly "{assembly}" "Asm Args" "C:\\Windows\\System32\\notepad.exe" "/x y"'
+    )
+    assert endpoint == module.EXECUTE_ASSEMBLY_ENDPOINT
+    assert args == [
+        "TVotYXNzZW1ibHk=",
+        "Asm Args",
+        r"C:\Windows\System32\notepad.exe",
+        "/x y",
+    ]
+    endpoint, args, _ = module.build_merlin_command(f'execute-pe "{assembly}"')
+    assert endpoint == module.EXECUTE_PE_ENDPOINT
+    assert args == ["TVotYXNzZW1ibHk=", "", module.DEFAULT_SPAWNTO, ""]
+
+    with pytest.raises(CallbackError, match="unsupported Merlin scenario command"):
+        module.build_merlin_command("inject 1234")
+    with pytest.raises(CallbackError, match="unsupported Merlin execute-shellcode method"):
+        module.build_merlin_command("execute-shellcode userthread 1 9090")
+    with pytest.raises(CallbackError, match="PID is not an integer"):
+        module.build_merlin_command("execute-shellcode remote abc 9090")
+    with pytest.raises(CallbackError, match="requires PID and shellcode"):
+        module.build_merlin_command("execute-shellcode remote 123")
+    with pytest.raises(CallbackError, match="file not found"):
+        module.build_merlin_command("execute-assembly /no/such/file.exe")
+
+
+def test_merlin_execute_command_dispatches_cmd_waits_and_returns_output(monkeypatch):
+    module = _callback_module()
+    calls = []
+
+    def fake_unary(settings, method_path, request=b""):
+        calls.append((method_path, request))
+        if method_path == module.REGISTER_ENDPOINT:
+            assert request == b""
+            return _pb_string(1, "rpc-client-1")
+        if method_path == module.CMD_ENDPOINT:
+            assert module.decode_agent_cmd(request) == ("agent-1", ["shell", "whoami"])
+            return _rpc_message(2, "Created job Job123 for agent agent-1 at 2026-12-21T00:00:00Z")
+        if method_path == module.GET_ALL_JOBS_ENDPOINT:
+            return _rpc_jobs(_rpc_job("Job123", "agent-1", "shell whoami"))
+        raise AssertionError(method_path)
+
+    listen_calls = []
+
+    def fake_listen(settings, client_id, quiet_timeout_s=0.25, timeout_s=2.0):
+        listen_calls.append((client_id, quiet_timeout_s, timeout_s))
+        return [
+            _rpc_message(2, "Results of job Job123 for agent agent-1 at time"),
+            _rpc_message(5, "SIMON\\dobin"),
+        ]
+
+    monkeypatch.setattr(module, "grpc_unary", fake_unary)
+    monkeypatch.setattr(module, "grpc_listen_messages", fake_listen)
+    client = create_callback(
+        CallbackConfig(
+            type="merlin",
+            timeout_s=2,
+            poll_interval_s=0.05,
+            options={"host": "127.0.0.1", "port": 50051, "password": "merlin"},
+        )
+    )
+    result = client.execute_command("agent-1", "shell whoami", timeout_s=1)
+    assert result["ok"] is True
+    assert result["output"] == "SIMON\\dobin"
+    assert result["stdout"] == "SIMON\\dobin"
+    assert result["stderr"] == ""
+    assert result["job_id"] == "Job123"
+    assert result["endpoint"] == module.CMD_ENDPOINT
+    assert result["rpc_arguments"] == ["shell", "whoami"]
+    assert result["job"]["status"] == "Complete"
+    assert listen_calls and listen_calls[0][0] == "rpc-client-1"
+    assert [path for path, _ in calls] == [
+        module.REGISTER_ENDPOINT,
+        module.CMD_ENDPOINT,
+        module.GET_ALL_JOBS_ENDPOINT,
+    ]
+
+    # A second command reuses the registered RPC client ID.
+    calls.clear()
+    result = client.execute_command("agent-1", "shell whoami", timeout_s=1)
+    assert result["ok"] is True
+    assert [path for path, _ in calls] == [
+        module.CMD_ENDPOINT,
+        module.GET_ALL_JOBS_ENDPOINT,
+    ]
+
+
+def test_merlin_execute_command_maps_shellcode_injection_and_stderr(monkeypatch):
+    module = _callback_module()
+    seen = []
+
+    def fake_unary(settings, method_path, request=b""):
+        seen.append((method_path, module.decode_agent_cmd(request) if request else None))
+        if method_path == module.REGISTER_ENDPOINT:
+            return _pb_string(1, "rpc-client-2")
+        if method_path == module.EXECUTE_SHELLCODE_ENDPOINT:
+            return _rpc_message(2, "Created job InjectJob for agent agent-2 at time")
+        if method_path == module.GET_ALL_JOBS_ENDPOINT:
+            return _rpc_jobs(_rpc_job("InjectJob", "agent-2", "shellcode"))
+        raise AssertionError(method_path)
+
+    monkeypatch.setattr(module, "grpc_unary", fake_unary)
+    monkeypatch.setattr(
+        module,
+        "grpc_listen_messages",
+        lambda settings, client_id, **kwargs: [
+            _rpc_message(2, "Results of job InjectJob for agent agent-2 at time"),
+            _rpc_message(3, "there was an error executing shellcode"),
+        ],
+    )
+    client = create_callback(
+        CallbackConfig(
+            type="merlin",
+            timeout_s=2,
+            poll_interval_s=0.05,
+            options={"host": "127.0.0.1", "port": 50051, "password": "merlin"},
+        )
+    )
+    result = client.execute_command(
+        "agent-2", "execute-shellcode remote 4321 0x90,0x90", timeout_s=1
+    )
+    assert result["ok"] is False
+    assert result["stderr"] == "there was an error executing shellcode"
+    assert "there was an error" in result["output"]
+    assert result["job_id"] == "InjectJob"
+    assert result["method"] == "remote" and result["pid"] == 4321
+    method, decoded = seen[1]
+    assert method == module.EXECUTE_SHELLCODE_ENDPOINT
+    assert decoded == ("agent-2", ["kJA=", "remote", "4321"])
+
+
+def test_merlin_execute_command_no_wait_and_rpc_error(monkeypatch):
+    module = _callback_module()
+    calls = []
+
+    def fake_unary(settings, method_path, request=b""):
+        calls.append(method_path)
+        if method_path == module.REGISTER_ENDPOINT:
+            return _pb_string(1, "rpc-client-3")
+        if method_path == module.CMD_ENDPOINT:
+            return _rpc_message(2, "Created job JobNoWait for agent agent-3 at time")
+        raise AssertionError(method_path)
+
+    monkeypatch.setattr(module, "grpc_unary", fake_unary)
+    monkeypatch.setattr(
+        module,
+        "grpc_listen_messages",
+        lambda *a, **k: (_ for _ in ()).throw(AssertionError("must not listen")),
+    )
+    client = create_callback(
+        CallbackConfig(type="merlin", options={"host": "127.0.0.1", "port": 50051})
+    )
+    result = client.execute_command(
+        "agent-3", "run cmd.exe /c whoami", wait_for_result=False
+    )
+    assert result["ok"] is True and result["dispatched"] is True
+    assert result["job_id"] == "JobNoWait"
+    assert calls == [module.REGISTER_ENDPOINT, module.CMD_ENDPOINT]
+
+    def error_unary(settings, method_path, request=b""):
+        if method_path == module.CMD_ENDPOINT:
+            return _rpc_message(3, "agent is not valid", error=True)
+        raise AssertionError(method_path)
+
+    monkeypatch.setattr(module, "grpc_unary", error_unary)
+    with pytest.raises(CallbackError, match="agent is not valid"):
+        client.execute_command("agent-3", "shell whoami", timeout_s=1)
+
+
+class _ScriptedSocket:
+    def __init__(self, data: bytes):
+        self.data = data
+        self.pos = 0
+        self.timeout = 0.01
+        self.sent = bytearray()
+        self.closed = False
+
+    def settimeout(self, timeout):
+        self.timeout = timeout
+
+    def sendall(self, data):
+        self.sent.extend(data)
+
+    def recv(self, length):
+        if self.pos >= len(self.data):
+            import time
+
+            time.sleep(min(self.timeout, 0.01))
+            raise TimeoutError("would block")
+        end = min(len(self.data), self.pos + length)
+        out = self.data[self.pos:end]
+        self.pos = end
+        return out
+
+    def close(self):
+        self.closed = True
+
+
+def test_merlin_listen_stream_decodes_multiple_messages_and_acks_settings(monkeypatch):
+    module = _callback_module()
+    m1 = _rpc_message(2, "Results of job J1 for agent A at time")
+    m2 = _rpc_message(5, "hello stream")
+    framed1 = b"\x00" + struct.pack(">I", len(m1)) + m1
+    framed2 = b"\x00" + struct.pack(">I", len(m2)) + m2
+    # Split the second gRPC message across two DATA frames.
+    frames = (
+        module._frame(module._FRAME_SETTINGS, 0, 0)
+        + module._frame(module._FRAME_HEADERS, module._FLAG_END_HEADERS, 1, b"")
+        + module._frame(module._FRAME_DATA, 0, 1, framed1 + framed2[:3])
+        + module._frame(module._FRAME_DATA, 0, 1, framed2[3:])
+    )
+    sock = _ScriptedSocket(frames)
+    monkeypatch.setattr(module, "_wrap_socket", lambda settings: sock)
+    settings = module.MerlinConfig(host="127.0.0.1", port=50051, password="merlin")
+    messages = module.grpc_listen_messages(settings, "rpc-client", quiet_timeout_s=0.05, timeout_s=0.2)
+    assert messages == [m1, m2]
+    # The client acknowledged the server SETTINGS frame.
+    assert sock.sent.count(bytes([module._FRAME_SETTINGS, module._FLAG_ACK])) >= 1
+    assert sock.closed is True
+
+
+def test_callback_base_normalizes_command_result():
+    from mutagen_ice.callbacks.base import CallbackIntegration
+
+    result = CallbackIntegration.command_result(
+        False,
+        "shell whoami",
+        stdout="out",
+        stderr="err",
+        message="failed",
+        job_id="J1",
+    )
+    assert result == {
+        "ok": False,
+        "command": "shell whoami",
+        "output": "out\nerr",
+        "stdout": "out",
+        "stderr": "err",
+        "message": "failed",
+        "job_id": "J1",
+    }

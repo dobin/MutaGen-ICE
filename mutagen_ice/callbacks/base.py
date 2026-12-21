@@ -67,21 +67,55 @@ class CallbackIntegration(ABC):
                 return None
             time.sleep(min(max(self.poll_interval_s, 0.05), remaining))
 
+    @staticmethod
+    def command_result(
+        ok: bool,
+        command: str,
+        *,
+        stdout: str = "",
+        stderr: str = "",
+        message: str = "",
+        output: str | None = None,
+        **details,
+    ) -> dict:
+        """Normalize the result of an agent command across C2 plugins.
+
+        All plugins implementing :meth:`execute_command` return this shape:
+        ``ok``, ``command``, combined ``output``, separate ``stdout``/``stderr``,
+        a human-readable ``message`` and optional plugin-specific ``details``.
+        """
+        if output is None:
+            parts = [part for part in (stdout, stderr) if part]
+            output = "\n".join(parts)
+        result = {
+            "ok": bool(ok),
+            "command": command,
+            "output": str(output),
+            "stdout": str(stdout),
+            "stderr": str(stderr),
+            "message": str(message),
+        }
+        result.update(details)
+        return result
+
     def execute_command(
         self,
         callback_id: str,
         command: str,
         timeout_s: float | None = None,
         wait_for_result: bool = True,
-    ):
+    ) -> dict:
         """Send one command to an active callback/agent through the C2.
 
         Implemented by C2 plugins that can drive the agent (for example
-        AdaptixC2's ``/agent/command/raw`` plus task polling). The return value
-        may be a string or a dict with at least an ``output``/``text`` field;
-        the scenario runner also accepts ``ok: false`` as failure.
+        AdaptixC2's ``/agent/command/raw`` plus task polling, or Merlin's gRPC
+        ``CMD``/``ExecuteShellcode`` jobs plus stream output). Plugins should
+        return :meth:`command_result`.
         """
         raise CallbackError(
             f"{self.label} callback plugin does not support executing agent commands; "
-            "implement execute_command() in the plugin or use a local command test"
+            "implement execute_command() in the plugin"
         )
+
+    def close(self) -> None:
+        """Release any persistent connection/process; no-op by default."""

@@ -127,3 +127,29 @@ python -m mutagen_ice.cli run plugin/merlin/config.json
 
 See `tests/test_merlin.py` for unit coverage and `interfacing.md` for protocol
 and build details.
+
+
+#### Scenarios
+
+The Merlin callback integration supports Merlin scenarios using Merlin CLI syntax in `c2_scenarios`, for example:
+
+```json
+"c2_scenarios": {
+  "enabled": true,
+  "runtime_s": 60,
+  "scenarios": [
+    {
+      "name": "command_execution",
+      "commands": ["shell echo merlin-scenario-ok"],
+      "expect_contains": ["merlin-scenario-ok"]
+    },
+    {
+      "name": "process_injection",
+      "commands": ["execute-shellcode remote 1234 0x90,0x90"],
+      "expect_contains": ["method successfully executed"]
+    }
+  ]
+}
+```
+
+Supported commands are `shell`, `run`/`exec`, `execute-shellcode` (`self`, `remote`, `RtlCreateUserThread`, `UserAPC`), `execute-assembly`, and `execute-pe`. Shellcode may be supplied as a file path, hex (`0x90,0x90` or `\x90\x91`), or base64. Job stdout/stderr is collected from the Merlin `Listen` stream after `GetAllJobs` reports the job complete.

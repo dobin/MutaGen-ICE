@@ -133,6 +133,7 @@ See [plugin/](https://github.com/dobin/MutaGen-ICE/tree/master/plugin)
 | `history <project-or-config> [--table]` | Print experiment records as JSON lines, or use `--table` for a readable overview. |
 | `export <project-or-config> [-o file.md]` | Export all experiment phases and C2 scenario runs to Markdown; by default, writes to `<work_dir>/history.md`. |
 | `reset <project-or-config> [-y]` | Remove the experiment database, artifacts, worktrees, and candidate refs while keeping the registered project and imported working copy. |
+| `scenario-reset <project-or-config> [-y]` | Remove C2 scenario runs/results, `scenario-run-*` artifacts and the `scenarios` worktree while keeping experiments, snapshots and the project. Alias: `reset-scenario`. |
 | `delete <project-or-config> [-y]` | Delete the project registration and work directory. The original `source_path` is not touched. |
 
 After initialization, use the project name in place of the JSON config file path for any command, for example `python -m mutagen_ice.cli run SimpleTestApp` or `python -m mutagen_ice.cli history SimpleTestApp --table`. Config file paths remain supported too.

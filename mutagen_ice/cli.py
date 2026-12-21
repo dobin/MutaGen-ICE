@@ -13,7 +13,7 @@ from .opencode import OpenCodeDriver
 from .oracle import CommandOracle
 from .orchestrator import Orchestrator, RunAborted, run_step
 from .report import format_experiments_markdown, format_experiments_table
-from .setup import delete_project, init_and_test, reset_project
+from .setup import delete_project, init_and_test, reset_project, reset_scenarios
 from .threat_intel import ThreatIntel
 
 
@@ -57,6 +57,13 @@ def main(argv: list[str] | None = None) -> int:
     )
     x.add_argument("config", help="project name or config file")
     x.add_argument("-y", "--yes", action="store_true", help="don't ask for confirmation")
+    sr = sub.add_parser(
+        "scenario-reset",
+        aliases=["reset-scenario"],
+        help="delete C2 scenario runs, artifacts and the scenarios worktree, keep experiments",
+    )
+    sr.add_argument("config", help="project name or config file")
+    sr.add_argument("-y", "--yes", action="store_true", help="don't ask for confirmation")
     args = p.parse_args(argv)
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -81,6 +88,19 @@ def main(argv: list[str] | None = None) -> int:
         for r in reset_project(cfg, GitManager(cfg.repo_path, cfg.worktrees_dir)):
             print(f"removed {r}")
         print(f"reset OK: kept imported repo {cfg.repo_path} and project '{cfg.project_id}'")
+        return 0
+
+    if args.cmd in ("scenario-reset", "reset-scenario"):
+        prompt = (
+            f"Remove C2 scenario runs, artifacts and the scenarios worktree for '{cfg.project_id}' "
+            f"in {cfg.work_dir} (keeping experiments and run snapshots)? [y/N] "
+        )
+        if not args.yes and input(prompt).lower() != "y":
+            print("aborted")
+            return 1
+        for r in reset_scenarios(cfg, GitManager(cfg.repo_path, cfg.worktrees_dir)):
+            print(f"removed {r}")
+        print(f"scenario reset OK: kept experiments and run snapshots for project '{cfg.project_id}'")
         return 0
 
     if args.cmd == "init":

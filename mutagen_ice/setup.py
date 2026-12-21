@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Callable
 
 from .config import PROJECTS_DIR, Config
+from .db import Database
 from .gitmgr import GitManager
 
 IS_WINDOWS = os.name == "nt"
@@ -102,6 +103,43 @@ def reset_project(cfg: Config, git: GitManager) -> list[str]:
             git.delete_ref(ref)
         if refs:
             removed.append(f"{len(refs)} ref(s) refs/mutagen/* in {cfg.repo_path}")
+    return removed
+
+
+def reset_scenarios(cfg: Config, git: GitManager) -> list[str]:
+    """Delete C2 scenario state while keeping experiments, snapshots and the imported project.
+
+    Removes the ``scenarios`` worktree, ``artifacts/scenario-run-*`` directories
+    and the project's ``scenario_runs`` / ``scenario_results`` DB rows. The
+    experiments DB, run snapshots, agent worktree and repo are preserved.
+    """
+    removed: list[str] = []
+    has_repo = (cfg.repo_path / ".git").exists()
+    scenario_wt = cfg.worktrees_dir / "scenarios"
+    if has_repo:
+        git.remove_worktree(scenario_wt)
+    if scenario_wt.exists():
+        _rmtree(scenario_wt)
+        removed.append(str(scenario_wt))
+    if cfg.artifacts_dir.exists():
+        for path in sorted(cfg.artifacts_dir.glob("scenario-run-*")):
+            if path.is_dir():
+                _rmtree(path)
+            elif path.exists():
+                path.unlink()
+            else:
+                continue
+            removed.append(str(path))
+    if cfg.db_path.exists():
+        db = Database(cfg.db_path)
+        try:
+            runs, results = db.clear_scenario_runs(cfg.project_id)
+        finally:
+            db.close()
+        if runs or results:
+            removed.append(
+                f"{runs} scenario run(s) and {results} scenario result(s) from {cfg.db_path}"
+            )
     return removed
 
 

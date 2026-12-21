@@ -17,7 +17,7 @@ from mutagen_ice.oracle import CommandOracle, Oracle, OracleError, OracleResult,
 from mutagen_ice.orchestrator import Orchestrator, describe_result
 from mutagen_ice.report import detection_summary, format_experiments_table
 from mutagen_ice import setup as setup_mod
-from mutagen_ice.setup import reset_project, resolve_tool
+from mutagen_ice.setup import reset_project, reset_scenarios, resolve_tool
 from mutagen_ice.threat_intel import ThreatIntel, looks_like_threat_name
 
 
@@ -337,6 +337,47 @@ def test_format_experiments_table_shows_pipeline(monkeypatch):
     assert "RC4-encrypt the shellcode" in out
     assert "detected=False" in out
     assert format_experiments_table([]) == "no experiments yet"
+
+
+def test_scenario_reset_clears_scenario_state_keeps_experiments_and_snapshot(tmp_path):
+    repo = make_repo(tmp_path)
+    cfg = Config(project_id="p", repo_path=repo, work_dir=tmp_path / "work", oracle_command=[])
+    g = GitManager(repo, cfg.worktrees_dir)
+    start = g.resolve("HEAD")
+    g.create_worktree("build", start)
+    g.create_worktree("scenarios", start)
+
+    db = Database(cfg.db_path)
+    db.ensure_project("p", str(repo), start)
+    exp_id = db.create_experiment("p", 1, start)
+    db.update_experiment(exp_id, state="DONE", decision="goal_achieved", decision_reason="no alerts")
+    sid = db.record_run_snapshot("p", start, {"base_ref": "HEAD"})
+    rid = db.create_scenario_run("p", sid, start)
+    db.record_scenario_result(rid, "local_program_execution", 0, "passed", "passed", {"name": "local_program_execution"}, 1.0)
+    db.finish_scenario_run(rid, "passed", {"ok": True, "scenarios": []})
+    db.close()
+
+    cfg.artifacts_dir.mkdir(parents=True)
+    scenario_dir = cfg.artifacts_dir / "scenario-run-0001"
+    scenario_dir.mkdir()
+    (scenario_dir / "summary.json").write_text("{}")
+    kept = cfg.artifacts_dir / "functionality_keep.txt"
+    kept.write_text("keep")
+
+    removed = reset_scenarios(cfg, g)
+
+    assert removed
+    assert not scenario_dir.exists()
+    assert kept.is_file()
+    assert not (cfg.worktrees_dir / "scenarios").exists()
+    assert (cfg.worktrees_dir / "build").is_dir()
+    db = Database(cfg.db_path)
+    assert db.scenario_runs("p") == []
+    assert db.conn.execute("SELECT COUNT(*) FROM scenario_results").fetchone()[0] == 0
+    assert len(db.experiment_records("p")) == 1
+    assert len(db.run_snapshots("p")) == 1
+    assert db.project("p") is not None
+    db.close()
 
 
 def test_reset_keeps_imported_repo_and_clears_state(tmp_path):

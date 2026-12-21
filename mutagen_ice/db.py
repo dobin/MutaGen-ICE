@@ -299,6 +299,21 @@ class Database:
         self.conn.commit()
         return cur.lastrowid
 
+    def clear_scenario_runs(self, project_id: str) -> tuple[int, int]:
+        """Delete all scenario runs/results for a project; returns (runs, results)."""
+        cur = self.conn.execute(
+            "DELETE FROM scenario_results WHERE scenario_run_id IN "
+            "(SELECT id FROM scenario_runs WHERE project_id=?)",
+            (project_id,),
+        )
+        results = max(cur.rowcount, 0)
+        cur = self.conn.execute(
+            "DELETE FROM scenario_runs WHERE project_id=?", (project_id,)
+        )
+        runs = max(cur.rowcount, 0)
+        self.conn.commit()
+        return runs, results
+
     def scenario_runs(self, project_id: str) -> list[dict]:
         rows = self.conn.execute(
             "SELECT * FROM scenario_runs WHERE project_id=? ORDER BY id", (project_id,)

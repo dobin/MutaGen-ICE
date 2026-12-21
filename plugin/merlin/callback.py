@@ -7,26 +7,40 @@ self-signed certificate by default. Agents check in on the separate listener
 (e.g. an H2C HTTP listener on port 8443); their IDs are read from the server's
 ``rpc.Merlin/GetAgentRows`` RPC.
 
-Only the Python standard library is used: this module implements the minimal
-TLS + HTTP/2 + HPACK + gRPC framing and protobuf decoding needed for that
-unary RPC.
+The plugin talks to the server with ``grpclib`` (gRPC over HTTP/2/HPACK) and
+generated ``protobuf`` messages from ``merlin_rpc.proto``. Command lines are
+tokenized with ``shlex``.
 """
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import os
 import re
-import socket
+import shlex
 import ssl
-import struct
+import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, TYPE_CHECKING
 
+from google.protobuf import empty_pb2
+from google.protobuf.message import DecodeError
+from grpclib.client import Channel
+from grpclib.const import Cardinality
+from grpclib.exceptions import GRPCError, ProtocolError, StreamTerminatedError
+
 from mutagen_ice.callbacks import register_callback
 from mutagen_ice.callbacks.base import CallbackError, CallbackIntegration
+
+# Support both package imports and the plugin loader loading callback.py by path.
+_PLUGIN_DIR = Path(__file__).resolve().parent
+if str(_PLUGIN_DIR) not in sys.path:
+    sys.path.insert(0, str(_PLUGIN_DIR))
+
+import merlin_rpc_pb2 as rpc_pb2  # noqa: E402
 
 if TYPE_CHECKING:  # pragma: no cover
     from mutagen_ice.config import CallbackConfig
@@ -43,22 +57,6 @@ EXECUTE_ASSEMBLY_ENDPOINT = "/rpc.Merlin/ExecuteAssembly"
 EXECUTE_PE_ENDPOINT = "/rpc.Merlin/ExecutePE"
 GET_ALL_JOBS_ENDPOINT = "/rpc.Merlin/GetAllJobs"
 DEFAULT_SPAWNTO = r"C:\Windows\System32\dllhost.exe"
-
-# HTTP/2 frame types and flags
-_FRAME_DATA = 0x0
-_FRAME_HEADERS = 0x1
-_FRAME_RST_STREAM = 0x3
-_FRAME_SETTINGS = 0x4
-_FRAME_PING = 0x6
-_FRAME_GOAWAY = 0x7
-_FRAME_WINDOW_UPDATE = 0x8
-_FRAME_CONTINUATION = 0x9
-_FLAG_END_STREAM = 0x1
-_FLAG_ACK = 0x1
-_FLAG_END_HEADERS = 0x4
-_CLIENT_PREFACE = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"
-_DEFAULT_WINDOW = 65535
-_DEFAULT_MAX_FRAME_SIZE = 16384
 
 
 @dataclass
@@ -111,182 +109,81 @@ def _split_addr(value: str, default_port: int = DEFAULT_PORT) -> tuple[str, int]
 
 
 # ---------------------------------------------------------------------------
-# Protobuf (wire format) decoding
+# Protobuf messages (generated from merlin_rpc.proto)
 # ---------------------------------------------------------------------------
 
 
-def _read_varint(data: bytes, pos: int) -> tuple[int, int]:
-    result = 0
-    shift = 0
-    while True:
-        if pos >= len(data):
-            raise ProtoError("truncated protobuf varint")
-        byte = data[pos]
-        pos += 1
-        result |= (byte & 0x7F) << shift
-        if not (byte & 0x80):
-            return result, pos
-        shift += 7
-        if shift > 63:
-            raise ProtoError("protobuf varint is too long")
-
-
-def _iter_fields(data: bytes):
-    pos = 0
-    end = len(data)
-    while pos < end:
-        key, pos = _read_varint(data, pos)
-        field = key >> 3
-        wire = key & 0x7
-        if field == 0:
-            raise ProtoError("invalid protobuf field number 0")
-        if wire == 0:
-            value, pos = _read_varint(data, pos)
-            yield field, wire, value
-        elif wire == 1:
-            if pos + 8 > end:
-                raise ProtoError("truncated 64-bit protobuf field")
-            value = data[pos : pos + 8]
-            pos += 8
-            yield field, wire, value
-        elif wire == 2:
-            length, pos = _read_varint(data, pos)
-            if pos + length > end:
-                raise ProtoError("truncated length-delimited protobuf field")
-            value = data[pos : pos + length]
-            pos += length
-            yield field, wire, value
-        elif wire == 5:
-            if pos + 4 > end:
-                raise ProtoError("truncated 32-bit protobuf field")
-            value = data[pos : pos + 4]
-            pos += 4
-            yield field, wire, value
-        else:
-            raise ProtoError(f"unsupported protobuf wire type {wire}")
-
-
-def _decode_string(raw: bytes) -> str:
-    return raw.decode("utf-8", errors="replace")
+def _parse_pb(message_type: type, data: bytes):
+    message = message_type()
+    try:
+        message.ParseFromString(data)
+    except DecodeError as exc:
+        raise ProtoError(str(exc)) from exc
+    return message
 
 
 def decode_slice(data: bytes) -> list[str]:
     """Decode ``rpc.Slice { repeated string data = 1; }``."""
-    out: list[str] = []
-    for field, wire, value in _iter_fields(data):
-        if field == 1 and wire == 2:
-            out.append(_decode_string(value))
-    return out
+    return list(_parse_pb(rpc_pb2.Slice, data).data)
 
 
 def decode_table_row(data: bytes) -> list[str]:
     """Decode ``rpc.TableRows { repeated string row = 1; }``."""
-    row: list[str] = []
-    for field, wire, value in _iter_fields(data):
-        if field == 1 and wire == 2:
-            row.append(_decode_string(value))
-    return row
+    return list(_parse_pb(rpc_pb2.TableRows, data).row)
 
 
 def decode_table_data(data: bytes) -> tuple[list[str], list[list[str]]]:
     """Decode ``rpc.TableData { repeated string header = 1; repeated TableRows rows = 2; }``."""
-    headers: list[str] = []
-    rows: list[list[str]] = []
-    for field, wire, value in _iter_fields(data):
-        if field == 1 and wire == 2:
-            headers.append(_decode_string(value))
-        elif field == 2 and wire == 2:
-            rows.append(decode_table_row(value))
-    return headers, rows
-
-
-# ---------------------------------------------------------------------------
-# Protobuf encoding for command/job RPCs
-# ---------------------------------------------------------------------------
-
-
-def _encode_varint(value: int) -> bytes:
-    value = int(value)
-    out = bytearray()
-    while value >= 0x80:
-        out.append((value & 0x7F) | 0x80)
-        value >>= 7
-    out.append(value)
-    return bytes(out)
-
-
-def _pb_varint(field: int, value: int) -> bytes:
-    return _encode_varint(field << 3) + _encode_varint(value)
-
-
-def _pb_string(field: int, value: str) -> bytes:
-    raw = str(value).encode("utf-8")
-    return _encode_varint((field << 3) | 2) + _encode_varint(len(raw)) + raw
+    message = _parse_pb(rpc_pb2.TableData, data)
+    return list(message.header), [list(row.row) for row in message.rows]
 
 
 def encode_pb_id(identifier: str) -> bytes:
     """Encode ``rpc.ID { string id = 1; }``."""
-    return _pb_string(1, str(identifier))
+    return rpc_pb2.ID(id=str(identifier)).SerializeToString()
 
 
 def encode_agent_cmd(agent_id: str, arguments: list[str]) -> bytes:
     """Encode ``rpc.AgentCMD { string ID = 1; repeated string arguments = 2; }``."""
-    out = bytearray(_pb_string(1, str(agent_id)))
-    for argument in arguments:
-        out += _pb_string(2, str(argument))
-    return bytes(out)
+    return rpc_pb2.AgentCMD(
+        ID=str(agent_id), arguments=[str(argument) for argument in arguments]
+    ).SerializeToString()
 
 
 def decode_pb_id(data: bytes) -> str:
     """Decode ``rpc.ID``."""
-    for field, wire, value in _iter_fields(data):
-        if field == 1 and wire == 2:
-            return _decode_string(value)
-    raise CallbackError("Merlin RPC returned an ID response without an id")
+    identifier = _parse_pb(rpc_pb2.ID, data).id
+    if not identifier:
+        raise CallbackError("Merlin RPC returned an ID response without an id")
+    return identifier
 
 
 def decode_agent_cmd(data: bytes) -> tuple[str, list[str]]:
     """Decode ``rpc.AgentCMD`` (used by tests and diagnostics)."""
-    agent_id = ""
-    arguments: list[str] = []
-    for field, wire, value in _iter_fields(data):
-        if field == 1 and wire == 2:
-            agent_id = _decode_string(value)
-        elif field == 2 and wire == 2:
-            arguments.append(_decode_string(value))
-    return agent_id, arguments
+    message = _parse_pb(rpc_pb2.AgentCMD, data)
+    return message.ID, list(message.arguments)
 
 
 def decode_pb_message(data: bytes) -> dict:
     """Decode ``rpc.Message`` into level/message/timestamp/error."""
-    out: dict[str, Any] = {
-        "level": 0,
-        "message": "",
-        "timestamp": "",
-        "error": False,
+    message = _parse_pb(rpc_pb2.Message, data)
+    return {
+        "level": int(message.level),
+        "message": message.message,
+        "timestamp": message.timestamp,
+        "error": bool(message.error),
     }
-    for field, wire, value in _iter_fields(data):
-        if field == 1 and wire == 0:
-            out["level"] = int(value)
-        elif field == 2 and wire == 2:
-            out["message"] = _decode_string(value)
-        elif field == 3 and wire == 2:
-            out["timestamp"] = _decode_string(value)
-        elif field == 4 and wire == 0:
-            out["error"] = bool(value)
-    return out
 
 
 def decode_pb_jobs(data: bytes) -> list[dict]:
     """Decode ``rpc.Jobs { repeated Job jobs = 1; }``."""
+    message = _parse_pb(rpc_pb2.Jobs, data)
     jobs: list[dict] = []
-    for field, wire, value in _iter_fields(data):
-        if field != 1 or wire != 2:
-            continue
+    for job_message in message.jobs:
         job: dict[str, Any] = {}
-        for jf, jw, jv in _iter_fields(value):
-            if jw == 2 and jf in {1, 2, 3, 4, 5, 6, 7}:
-                job[_JOB_FIELDS[jf]] = _decode_string(jv)
+        for field, value in job_message.ListFields():
+            if field.number in _JOB_FIELDS:
+                job[_JOB_FIELDS[field.number]] = str(value)
         job.setdefault("id", "")
         jobs.append(job)
     return jobs
@@ -304,94 +201,32 @@ _JOB_FIELDS = {
 
 
 # ---------------------------------------------------------------------------
-# Minimal HTTP/2 + HPACK + gRPC client
+# gRPC client (grpclib + generated protobuf messages)
 # ---------------------------------------------------------------------------
 
 
-def _encode_int(value: int, prefix_bits: int, prefix: int) -> bytes:
-    max_prefix = (1 << prefix_bits) - 1
-    if value < max_prefix:
-        return bytes([prefix | value])
-    out = bytearray([prefix | max_prefix])
-    value -= max_prefix
-    while value >= 128:
-        out.append((value & 0x7F) | 0x80)
-        value >>= 7
-    out.append(value)
-    return bytes(out)
+_METHOD_TYPES: dict[str, tuple[type, type]] = {
+    DEFAULT_ENDPOINT: (empty_pb2.Empty, rpc_pb2.TableData),
+    REGISTER_ENDPOINT: (empty_pb2.Empty, rpc_pb2.ID),
+    LISTEN_ENDPOINT: (rpc_pb2.ID, rpc_pb2.Message),
+    CMD_ENDPOINT: (rpc_pb2.AgentCMD, rpc_pb2.Message),
+    EXECUTE_SHELLCODE_ENDPOINT: (rpc_pb2.AgentCMD, rpc_pb2.Message),
+    EXECUTE_ASSEMBLY_ENDPOINT: (rpc_pb2.AgentCMD, rpc_pb2.Message),
+    EXECUTE_PE_ENDPOINT: (rpc_pb2.AgentCMD, rpc_pb2.Message),
+    GET_ALL_JOBS_ENDPOINT: (empty_pb2.Empty, rpc_pb2.Jobs),
+}
+
+_GRPC_ERRORS = (
+    GRPCError,
+    ProtocolError,
+    StreamTerminatedError,
+    OSError,
+    TimeoutError,
+    ValueError,
+)
 
 
-def _encode_string(value: str | bytes) -> bytes:
-    raw = value.encode("utf-8") if isinstance(value, str) else bytes(value)
-    return _encode_int(len(raw), 7, 0) + raw
-
-
-def encode_hpack_headers(headers: list[tuple[str, str]]) -> bytes:
-    """Encode headers as HPACK literal header fields without indexing.
-
-    No dynamic table or Huffman coding is used, which every HTTP/2 peer
-    accepts. All names/values are sent literally.
-    """
-    out = bytearray()
-    for name, value in headers:
-        out.append(0x00)  # literal header field without indexing, new name
-        out += _encode_string(name)
-        out += _encode_string(value)
-    return bytes(out)
-
-
-def _frame(frame_type: int, flags: int, stream_id: int, payload: bytes = b"") -> bytes:
-    return (
-        len(payload).to_bytes(3, "big")
-        + bytes([frame_type, flags])
-        + struct.pack(">I", stream_id & 0x7FFFFFFF)
-        + payload
-    )
-
-
-def _read_exact(sock: socket.socket, length: int) -> bytes:
-    buf = bytearray()
-    while len(buf) < length:
-        chunk = sock.recv(length - len(buf))
-        if not chunk:
-            raise CallbackError("Merlin gRPC connection closed unexpectedly")
-        buf += chunk
-    return bytes(buf)
-
-
-def _read_frame(sock: socket.socket) -> tuple[int, int, int, bytes]:
-    header = _read_exact(sock, 9)
-    length = int.from_bytes(header[:3], "big")
-    frame_type = header[3]
-    flags = header[4]
-    stream_id = struct.unpack(">I", header[5:9])[0] & 0x7FFFFFFF
-    payload = _read_exact(sock, length) if length else b""
-    return frame_type, flags, stream_id, payload
-
-
-def _parse_grpc_messages(payload: bytes) -> bytes:
-    """Extract the single protobuf message from a unary gRPC response body."""
-    pos = 0
-    messages: list[bytes] = []
-    while pos + 5 <= len(payload):
-        compressed = payload[pos]
-        length = struct.unpack(">I", payload[pos + 1 : pos + 5])[0]
-        pos += 5
-        if pos + length > len(payload):
-            raise CallbackError("Merlin gRPC response contained a truncated message")
-        message = payload[pos : pos + length]
-        pos += length
-        if compressed:
-            raise CallbackError("Merlin gRPC returned a compressed response (unsupported)")
-        messages.append(message)
-    if not messages:
-        raise CallbackError(
-            "Merlin gRPC returned no response data (check password and server logs)"
-        )
-    return messages[0]
-
-
-def _wrap_socket(settings: MerlinConfig) -> socket.socket:
+def _ssl_context(settings: MerlinConfig) -> ssl.SSLContext:
     context = ssl.create_default_context()
     if settings.verify_tls:
         if settings.ca_file:
@@ -400,193 +235,113 @@ def _wrap_socket(settings: MerlinConfig) -> socket.socket:
         context.check_hostname = False
         context.verify_mode = ssl.CERT_NONE
     context.set_alpn_protocols(["h2"])
+    return context
+
+
+def _grpc_metadata(settings: MerlinConfig) -> dict[str, str]:
+    return {"authorization": settings.password}
+
+
+async def _grpc_unary_async(
+    settings: MerlinConfig,
+    method_path: str,
+    request_bytes: bytes,
+    request_type: type,
+    reply_type: type,
+) -> bytes:
+    request = request_type()
+    try:
+        request.ParseFromString(request_bytes)
+    except DecodeError as exc:
+        raise CallbackError(
+            f"Merlin gRPC {method_path} request is not valid {request_type.__name__}: {exc}"
+        ) from exc
 
     timeout = max(float(settings.request_timeout_s), 0.05)
-    raw = socket.create_connection((settings.host, int(settings.port)), timeout=timeout)
-    try:
-        sock = context.wrap_socket(raw, server_hostname=settings.host)
-    except Exception:
-        try:
-            raw.close()
-        except Exception:
-            pass
-        raise
-    selected = sock.selected_alpn_protocol()
-    if selected not in (None, "h2"):
-        sock.close()
+    async with Channel(
+        settings.host, int(settings.port), ssl=_ssl_context(settings)
+    ) as channel:
+        async with channel.request(
+            method_path,
+            Cardinality.UNARY_UNARY,
+            request_type,
+            reply_type,
+            timeout=timeout,
+            metadata=_grpc_metadata(settings),
+        ) as stream:
+            await stream.send_message(request, end=True)
+            reply = await stream.recv_message()
+    if reply is None:
         raise CallbackError(
-            f"Merlin gRPC server did not negotiate HTTP/2 (ALPN {selected!r})"
+            "Merlin gRPC returned no response data (check password and server logs)"
         )
-    sock.settimeout(timeout)
-    return sock
+    return reply.SerializeToString()
 
 
-def _grpc_framed(request: bytes) -> bytes:
-    return b"\x00" + struct.pack(">I", len(request)) + request
-
-
-def _send_grpc_start(
-    sock: socket.socket, settings: MerlinConfig, method_path: str
-) -> None:
-    """Send the client preface, SETTINGS and request HEADERS (stream 1)."""
-    authority = f"{settings.host}:{int(settings.port)}"
-    headers = [
-        (":method", "POST"),
-        (":scheme", "https"),
-        (":path", method_path),
-        (":authority", authority),
-        ("content-type", "application/grpc"),
-        ("te", "trailers"),
-        ("authorization", settings.password),
-        ("grpc-accept-encoding", "identity"),
-        ("user-agent", "mutagen-ice/1.0"),
-    ]
-    sock.sendall(_CLIENT_PREFACE)
-    sock.sendall(_frame(_FRAME_SETTINGS, 0, 0))
-    sock.sendall(
-        _frame(_FRAME_HEADERS, _FLAG_END_HEADERS, 1, encode_hpack_headers(headers))
-    )
-
-
-def _send_grpc_request(
-    sock: socket.socket, settings: MerlinConfig, method_path: str, request: bytes
-) -> None:
-    """Send an HTTP/2 gRPC request stream on a freshly opened connection."""
-    _send_grpc_start(sock, settings, method_path)
-    sock.sendall(_frame(_FRAME_DATA, _FLAG_END_STREAM, 1, _grpc_framed(request)))
-
-
-def grpc_unary(settings: MerlinConfig, method_path: str, request: bytes = b"") -> bytes:
-    """Perform a unary gRPC call against the Merlin RPC server.
-
-    Large protobuf requests (for example an uploaded assembly/PE) must obey
-    HTTP/2 flow control: send DATA in frame-sized chunks and wait for
-    WINDOW_UPDATE frames instead of exceeding the peer's receive window.
-    """
-    sock: socket.socket | None = None
+def grpc_unary(
+    settings: MerlinConfig, method_path: str, request: bytes = b""
+) -> bytes:
+    """Perform a unary gRPC call against the Merlin RPC server."""
+    types = _METHOD_TYPES.get(method_path)
+    if types is None:
+        raise CallbackError(f"unsupported Merlin gRPC method: {method_path}")
+    request_type, reply_type = types
     try:
-        sock = _wrap_socket(settings)
-        _send_grpc_start(sock, settings, method_path)
-        framed = _grpc_framed(request)
-        connection_window = _DEFAULT_WINDOW
-        stream_window = _DEFAULT_WINDOW
-        peer_initial_window = _DEFAULT_WINDOW
-        max_frame_size = _DEFAULT_MAX_FRAME_SIZE
-        offset = 0
-        response = bytearray()
-        finished = False
-
-        def apply_frame(
-            frame_type: int, flags: int, stream_id: int, payload: bytes
-        ) -> None:
-            nonlocal connection_window, stream_window, peer_initial_window
-            nonlocal max_frame_size, response, finished
-            if frame_type == _FRAME_SETTINGS and not (flags & _FLAG_ACK):
-                sock.sendall(_frame(_FRAME_SETTINGS, _FLAG_ACK, 0))
-                # SETTINGS entries are (2-byte id, 4-byte value).
-                for pos in range(0, len(payload) - 5, 6):
-                    setting = int.from_bytes(payload[pos : pos + 2], "big")
-                    value = int.from_bytes(payload[pos + 2 : pos + 6], "big")
-                    if setting == 0x4:  # INITIAL_WINDOW_SIZE
-                        delta = value - peer_initial_window
-                        peer_initial_window = value
-                        stream_window += delta
-                    elif setting == 0x5 and value:
-                        max_frame_size = max(16384, min(int(value), 1 << 24))
-            elif frame_type == _FRAME_PING and not (flags & _FLAG_ACK):
-                sock.sendall(_frame(_FRAME_PING, _FLAG_ACK, 0, payload))
-            elif frame_type == _FRAME_WINDOW_UPDATE:
-                if len(payload) >= 4:
-                    increment = struct.unpack(">I", payload[:4])[0] & 0x7FFFFFFF
-                    if stream_id == 0:
-                        connection_window += increment
-                    elif stream_id == 1:
-                        stream_window += increment
-            elif frame_type == _FRAME_GOAWAY and not response:
-                raise CallbackError("Merlin gRPC server sent GOAWAY")
-            elif frame_type == _FRAME_RST_STREAM and stream_id == 1:
-                code = struct.unpack(">I", payload[:4])[0] if len(payload) >= 4 else 0
-                raise CallbackError(f"Merlin gRPC stream reset (error code {code})")
-            elif stream_id == 1 and frame_type == _FRAME_DATA:
-                response += payload
-            if stream_id == 1 and (flags & _FLAG_END_STREAM):
-                finished = True
-
-        while offset < len(framed) and not finished:
-            while connection_window <= 0 or stream_window <= 0:
-                if finished:
-                    break
-                apply_frame(*_read_frame(sock))
-            if finished:
-                break
-            chunk = min(
-                max_frame_size,
-                len(framed) - offset,
-                connection_window,
-                stream_window,
+        return asyncio.run(
+            _grpc_unary_async(
+                settings, method_path, request, request_type, reply_type
             )
-            if chunk <= 0:
-                continue
-            end = offset + chunk == len(framed)
-            flags = _FLAG_END_STREAM if end else 0
-            sock.sendall(
-                _frame(_FRAME_DATA, flags, 1, framed[offset : offset + chunk])
-            )
-            offset += chunk
-            connection_window -= chunk
-            stream_window -= chunk
-
-        while not finished:
-            apply_frame(*_read_frame(sock))
-        return _parse_grpc_messages(bytes(response))
+        )
     except CallbackError:
         raise
-    except (OSError, ssl.SSLError, TimeoutError, ValueError) as exc:
+    except _GRPC_ERRORS as exc:
         raise CallbackError(
             f"Merlin gRPC {settings.host}:{int(settings.port)} {method_path} failed: {exc}"
         ) from exc
-    finally:
-        if sock is not None:
-            try:
-                sock.close()
-            except Exception:
-                pass
 
 
-def _recv_exact_timeout(
-    sock: socket.socket, length: int, timeout_s: float
-) -> bytes | None:
-    buf = bytearray()
-    while len(buf) < length:
-        sock.settimeout(max(float(timeout_s), 0.01))
-        try:
-            chunk = sock.recv(length - len(buf))
-        except (socket.timeout, TimeoutError):
-            if not buf:
-                return None
-            raise CallbackError("Merlin gRPC stream timed out in the middle of a frame")
-        if not chunk:
-            return None
-        buf.extend(chunk)
-    return bytes(buf)
+async def _grpc_listen_async(
+    settings: MerlinConfig,
+    client_id: str,
+    quiet_timeout_s: float,
+    timeout_s: float,
+) -> list[bytes]:
+    timeout = max(float(timeout_s), 0.05)
+    idle = max(float(quiet_timeout_s), 0.05)
+    deadline = time.monotonic() + timeout
+    messages: list[bytes] = []
+    got_message = False
+    request = rpc_pb2.ID(id=str(client_id))
 
-
-def _read_frame_timeout(
-    sock: socket.socket, idle_timeout_s: float, payload_timeout_s: float
-) -> tuple[int, int, int, bytes] | None:
-    header = _recv_exact_timeout(sock, 9, idle_timeout_s)
-    if header is None:
-        return None
-    length = int.from_bytes(header[:3], "big")
-    frame_type = header[3]
-    flags = header[4]
-    stream_id = struct.unpack(">I", header[5:9])[0] & 0x7FFFFFFF
-    payload = (
-        _recv_exact_timeout(sock, length, payload_timeout_s) if length else b""
-    )
-    if payload is None:
-        return None
-    return frame_type, flags, stream_id, payload
+    async with Channel(
+        settings.host, int(settings.port), ssl=_ssl_context(settings)
+    ) as channel:
+        async with channel.request(
+            LISTEN_ENDPOINT,
+            Cardinality.UNARY_STREAM,
+            rpc_pb2.ID,
+            rpc_pb2.Message,
+            metadata=_grpc_metadata(settings),
+        ) as stream:
+            await stream.send_message(request, end=True)
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    await stream.cancel()
+                    break
+                wait = min(remaining, idle) if got_message else remaining
+                try:
+                    message = await asyncio.wait_for(
+                        stream.recv_message(), timeout=wait
+                    )
+                except asyncio.TimeoutError:
+                    await stream.cancel()
+                    break
+                if message is None:
+                    break
+                messages.append(message.SerializeToString())
+                got_message = True
+    return messages
 
 
 def grpc_listen_messages(
@@ -603,96 +358,31 @@ def grpc_listen_messages(
     messages are queued in the server-side channel even if they arrive before
     this stream is opened.
     """
-    sock: socket.socket | None = None
     try:
-        sock = _wrap_socket(settings)
-        _send_grpc_request(sock, settings, LISTEN_ENDPOINT, encode_pb_id(client_id))
-        deadline = time.monotonic() + max(float(timeout_s), 0.05)
-        idle = max(float(quiet_timeout_s), 0.05)
-        messages: list[bytes] = []
-        buffer = bytearray()
-        got_message = False
-        while True:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                break
-            wait = min(remaining, idle) if got_message else remaining
-            frame = _read_frame_timeout(sock, wait, settings.request_timeout_s)
-            if frame is None:
-                break
-            frame_type, flags, stream_id, payload = frame
-            if frame_type == _FRAME_SETTINGS and not (flags & _FLAG_ACK):
-                sock.sendall(_frame(_FRAME_SETTINGS, _FLAG_ACK, 0))
-            elif frame_type == _FRAME_PING and not (flags & _FLAG_ACK):
-                sock.sendall(_frame(_FRAME_PING, _FLAG_ACK, 0, payload))
-            elif frame_type == _FRAME_GOAWAY:
-                break
-            elif frame_type == _FRAME_RST_STREAM and stream_id == 1:
-                code = struct.unpack(">I", payload[:4])[0] if len(payload) >= 4 else 0
-                raise CallbackError(f"Merlin gRPC stream reset (error code {code})")
-            elif stream_id == 1 and frame_type == _FRAME_DATA:
-                buffer.extend(payload)
-                while len(buffer) >= 5:
-                    compressed = buffer[0]
-                    length = struct.unpack(">I", buffer[1:5])[0]
-                    if len(buffer) < 5 + length:
-                        break
-                    message = bytes(buffer[5 : 5 + length])
-                    del buffer[: 5 + length]
-                    if compressed:
-                        raise CallbackError(
-                            "Merlin gRPC stream returned a compressed message (unsupported)"
-                        )
-                    messages.append(message)
-                    got_message = True
-            if stream_id == 1 and frame_type in (_FRAME_HEADERS, _FRAME_DATA) and (flags & _FLAG_END_STREAM):
-                break
-        return messages
+        return asyncio.run(
+            _grpc_listen_async(settings, client_id, quiet_timeout_s, timeout_s)
+        )
     except CallbackError:
         raise
-    except (OSError, ssl.SSLError, TimeoutError, ValueError) as exc:
+    except _GRPC_ERRORS as exc:
         raise CallbackError(
-            f"Merlin gRPC stream {settings.host}:{int(settings.port)} {LISTEN_ENDPOINT} failed: {exc}"
+            f"Merlin gRPC stream {settings.host}:{int(settings.port)} "
+            f"{LISTEN_ENDPOINT} failed: {exc}"
         ) from exc
-    finally:
-        if sock is not None:
-            try:
-                sock.close()
-            except Exception:
-                pass
 
 
 def _split_command_line(command: str) -> list[str]:
     """Split a scenario command while preserving Windows backslashes."""
-    args: list[str] = []
-    current: list[str] = []
-    quote: str | None = None
-    i = 0
-    text = str(command).strip()
-    while i < len(text):
-        ch = text[i]
-        if quote is not None:
-            if ch == quote:
-                quote = None
-            elif ch == "\\" and quote == '"' and i + 1 < len(text) and text[i + 1] in ('"', "\\"):
-                current.append(text[i + 1])
-                i += 1
-            else:
-                current.append(ch)
-        elif ch in ('"', "'"):
-            quote = ch
-        elif ch.isspace():
-            if current:
-                args.append("".join(current))
-                current = []
-        else:
-            current.append(ch)
-        i += 1
-    if quote is not None:
-        raise CallbackError(f"unterminated quote in Merlin command: {command!r}")
-    if current:
-        args.append("".join(current))
-    return args
+    lexer = shlex.shlex(str(command), posix=True)
+    lexer.whitespace_split = True
+    lexer.commenters = ""
+    lexer.escape = ""  # keep Windows path separators and \xNN shellcode intact
+    try:
+        return list(lexer)
+    except ValueError as exc:
+        raise CallbackError(
+            f"unterminated quote in Merlin command: {command!r}"
+        ) from exc
 
 
 def _encode_shellcode_arg(value: str) -> str:

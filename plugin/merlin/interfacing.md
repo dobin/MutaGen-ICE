@@ -79,25 +79,23 @@ The plugin maps those headers to `id`, `transport`, `platform`, `host`,
 `user`, `process`, `status`, `last_checkin`, `note` and adds
 `kind: "agent"`. The agent UUID is used for snapshot/new-callback detection.
 
-### Minimal stdlib gRPC implementation
+### Libraries used
 
-`callback.py` does not depend on `grpcio` or Python protobuf packages. For the
-unary call it implements:
+`callback.py` uses third-party libraries (listed in `requirements.txt`) for
+the protocol stack instead of implementing it from scratch:
 
-1. TLS connect with ALPN `h2` (`ssl`), skipping certificate verification
-   unless `verify_tls` is set.
-2. HTTP/2 client preface, empty `SETTINGS`, a `HEADERS` frame with
-   HPACK-encoded literal fields:
-   `:method POST`, `:scheme https`, `:path /rpc.Merlin/GetAgentRows`,
-   `:authority <host>:<port>`, `content-type application/grpc`,
-   `te trailers`, `authorization <password>`, `grpc-accept-encoding identity`,
-3. A `DATA` frame carrying the 5-byte gRPC frame (`0x00` + 4-byte length) for
-   the empty request message, with `END_STREAM`.
-4. Reading response frames: ACK server `SETTINGS`/`PING`, collect stream 1
-   `DATA` payloads until `END_STREAM`, strip the 5-byte gRPC prefix, and
-   decode the protobuf `TableData` wire format.
+1. `grpclib` provides the authenticated TLS gRPC client, including HTTP/2
+   framing and flow control via its `h2` dependency.
+2. `hpack` (used under `grpclib`/`h2`) handles HPACK header compression.
+3. `protobuf` serializes and parses the generated `merlin_rpc_pb2` messages
+   (`TableData`, `ID`, `AgentCMD`, `Job`, `Jobs`, `Message`) from
+   `merlin_rpc.proto`.
+4. `shlex` from the Python standard library tokenizes Merlin CLI-style
+   scenario commands while preserving Windows backslashes (`posix=True` with
+   escapes disabled).
 
-Received HPACK header blocks are deliberately ignored; only frame framing and
-`DATA` payloads are needed for a successful unary response. A gRPC error
-(e.g. wrong password) arrives as trailers without `DATA`, which is reported as
-"returned no response data".
+Each RPC passes the operator password in the `authorization` gRPC metadata key
+and connects with ALPN `h2`, skipping certificate verification unless
+`verify_tls` is enabled. The server-side `Listen` stream is read with a
+`quiet_timeout_s` idle cutoff after the first message or an overall `timeout_s`
+deadline.

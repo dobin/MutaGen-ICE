@@ -9,8 +9,30 @@ built from candidate `~/repos/merlin-agent` source with an **H2C** listener.
 | --- | --- |
 | `agent_compile.py` | Runs the candidate worktree's `Makefile` target (`windows` by default) with the configured `PROTO`, `URL`, and `PSK`, then copies the built executable to `--out`. |
 | `callback.py` | `merlin` callback plugin: talks to the Merlin server's authenticated gRPC API (default `127.0.0.1:50051`) and calls `rpc.Merlin/GetAgentRows`. |
+| `merlin_rpc.proto` | Merlin `rpc.Merlin` protobuf/gRPC service definition (from Merlin v2 commit `93d6898783014a1ef301466cafe8cc4cc340b969`). |
+| `merlin_rpc_pb2.py` | Generated protobuf message classes used by `callback.py`. |
+| `requirements.txt` | Third-party Python dependencies for `callback.py` (`grpclib`, `h2`, `hpack`, `protobuf`). |
 | `config.json` | Example MutaGen-ICE project config for `~/repos/merlin-agent`, H2C listener `192.168.88.13:8443`, PSK `notmerlin`, gRPC on `127.0.0.1:50051`. |
 | `interfacing.md` | Notes on the Merlin agent build variables, output layout, and gRPC callback protocol. |
+
+## Python dependencies
+
+The callback plugin uses libraries instead of a hand-written gRPC/protobuf
+stack. Install its requirements into the repository virtual environment:
+
+```bash
+uv pip install --python .venv/bin/python -r plugin/merlin/requirements.txt
+# or: .venv/bin/python -m pip install -r plugin/merlin/requirements.txt
+```
+
+`merlin_rpc_pb2.py` is generated from `merlin_rpc.proto` (requires only
+`grpcio-tools` at regeneration time):
+
+```bash
+uv run --no-project --with grpcio-tools==1.86.1 \
+  python -m grpc_tools.protoc -I plugin/merlin \
+  --python_out=plugin/merlin plugin/merlin/merlin_rpc.proto
+```
 
 ## Build tool
 
@@ -89,9 +111,9 @@ plugin config).
 | `timeout_s` | `30` | How long to wait for a new agent after execution. |
 | `poll_interval_s` | `1` | Polling interval. |
 
-The plugin implements the small TLS + HTTP/2 + HPACK + gRPC + protobuf subset
-needed for the unary `rpc.Merlin/GetAgentRows` RPC using only the Python
-standard library (no `grpcio`/`protobuf` dependencies). Each returned row is
+The plugin uses `grpclib` for gRPC over HTTP/2/HPACK, generated `protobuf`
+message classes from `merlin_rpc.proto`, and the standard library `shlex` for
+scenario command tokenization (see `requirements.txt`). Each returned row is
 normalized from the table headers (`Agent GUID` → `id`, `Transport`,
 `Platform`, `Host`, `User`, `Process`, `Status`, `Last Checkin`, `Note`) and
 tagged with `kind: "agent"`. Snapshot/wait detection uses the agent UUID.

@@ -1,0 +1,8 @@
+# Runtime dependencies for the Merlin callback plugin.
+# gRPC client (uses h2/hpack underneath for HTTP/2 framing and HPACK headers)
+grpclib==0.4.9
+h2==4.4.1
+hpack==4.2.0
+# Generated protobuf messages in merlin_rpc_pb2.py
+protobuf==7.37.1
+# Command-line tokenization uses shlex from the Python standard library.

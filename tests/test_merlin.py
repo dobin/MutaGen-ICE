@@ -1,16 +1,21 @@
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import importlib.util
 import json
 import struct
 import subprocess
 import sys
+import threading
+import time
 from pathlib import Path
 
 import pytest
 
 from mutagen_ice.callbacks import CallbackError, available_callbacks, create_callback
 from mutagen_ice.config import CallbackConfig, load_config
+from plugin.merlin import merlin_rpc_pb2 as rpc_pb2
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 PLUGIN_DIR = REPO_ROOT / "plugin" / "merlin"
@@ -73,6 +78,87 @@ HEADERS = [
     "Last Checkin",
     "Note",
 ]
+
+
+class _FakeMerlinHandler:
+    def __init__(self):
+        self.authorization: list[str | None] = []
+        self.requests: list[object] = []
+        self.listen_messages: list[rpc_pb2.Message] = []
+        self.listen_hold_s = 0.0
+        self.reply = rpc_pb2.Message(
+            level=rpc_pb2.MessageLevel.SUCCESS,
+            message="ok",
+            timestamp="2026-12-21T00:00:00Z",
+        )
+
+    def __mapping__(self):
+        from grpclib.const import Cardinality, Handler
+
+        return {
+            "/rpc.Merlin/ExecutePE": Handler(
+                self.execute_pe,
+                Cardinality.UNARY_UNARY,
+                rpc_pb2.AgentCMD,
+                rpc_pb2.Message,
+            ),
+            "/rpc.Merlin/Listen": Handler(
+                self.listen,
+                Cardinality.UNARY_STREAM,
+                rpc_pb2.ID,
+                rpc_pb2.Message,
+            ),
+        }
+
+    def _record(self, stream, request):
+        self.requests.append(request)
+        self.authorization.append(stream.metadata.get("authorization"))
+
+    async def execute_pe(self, stream):
+        request = await stream.recv_message()
+        self._record(stream, request)
+        await stream.send_message(self.reply)
+
+    async def listen(self, stream):
+        request = await stream.recv_message()
+        self._record(stream, request)
+        for message in self.listen_messages:
+            await stream.send_message(message)
+        if self.listen_hold_s:
+            await asyncio.sleep(self.listen_hold_s)
+
+
+@contextlib.contextmanager
+def _fake_merlin_server(handler):
+    from grpclib.server import Server
+
+    ready = threading.Event()
+    state = {}
+
+    async def serve():
+        loop = asyncio.get_running_loop()
+        server = Server([handler])
+        await server.start("127.0.0.1", 0)
+        state["loop"] = loop
+        state["server"] = server
+        state["port"] = server._server.sockets[0].getsockname()[1]
+        ready.set()
+        await server.wait_closed()
+
+    thread = threading.Thread(target=lambda: asyncio.run(serve()), daemon=True)
+    thread.start()
+    assert ready.wait(5), "fake Merlin gRPC server did not start"
+    try:
+        yield state["port"]
+    finally:
+        async def shutdown():
+            state["server"].close()
+            await state["server"].wait_closed()
+
+        try:
+            asyncio.run_coroutine_threadsafe(shutdown(), state["loop"]).result(timeout=5)
+        finally:
+            thread.join(timeout=5)
 
 
 def test_merlin_callback_registered_and_example_config_loads():
@@ -222,7 +308,7 @@ def test_merlin_callback_wraps_transport_and_decode_errors(monkeypatch):
     def refused(settings):
         raise OSError("connection refused")
 
-    monkeypatch.setattr(module, "_wrap_socket", refused)
+    monkeypatch.setattr(module, "_ssl_context", refused)
     with pytest.raises(CallbackError, match="connection refused"):
         client.list_callbacks()
 
@@ -246,17 +332,41 @@ def test_merlin_callback_accepts_addr_and_env(monkeypatch):
     assert client.settings.request_timeout_s == 5
 
 
-def test_merlin_callback_grpc_frame_roundtrip_and_hpack():
+def test_merlin_callback_generated_protobuf_helpers_roundtrip():
     module = _callback_module()
-    msg = _table_data(HEADERS, [["agent-1"]])
-    framed = b"\x00" + struct.pack(">I", len(msg)) + msg
-    assert module._parse_grpc_messages(framed) == msg
-    with pytest.raises(CallbackError, match="no response data"):
-        module._parse_grpc_messages(b"")
-    with pytest.raises(CallbackError, match="compressed"):
-        module._parse_grpc_messages(b"\x01" + struct.pack(">I", 0))
-    encoded = module.encode_hpack_headers([(":method", "POST"), ("authorization", "merlin")])
-    assert b"POST" in encoded and b"merlin" in encoded
+    payload = _table_data(HEADERS, [["agent-1"]])
+    headers, rows = module.decode_table_data(payload)
+    assert headers == HEADERS
+    assert rows == [["agent-1"]]
+
+    assert module.decode_pb_id(module.encode_pb_id("id-1")) == "id-1"
+    command = module.encode_agent_cmd("agent-1", ["shell", "whoami"])
+    assert module.decode_agent_cmd(command) == ("agent-1", ["shell", "whoami"])
+
+    message = module.decode_pb_message(_rpc_message(2, "hello"))
+    assert message == {
+        "level": 2,
+        "message": "hello",
+        "timestamp": "2026-12-21T00:00:00Z",
+        "error": False,
+    }
+    jobs = module.decode_pb_jobs(_rpc_jobs(_rpc_job("Job1", "agent-1", "shell whoami")))
+    assert jobs == [
+        {
+            "id": "Job1",
+            "agent_id": "agent-1",
+            "command": "shell whoami",
+            "created": "2026-12-21T00:00:00Z",
+            "completed": "2026-12-21T00:00:01Z",
+            "status": "Complete",
+        }
+    ]
+    assert module._split_command_line(r'run C:\Windows\System32\cmd.exe /c whoami') == [
+        "run",
+        r"C:\Windows\System32\cmd.exe",
+        "/c",
+        "whoami",
+    ]
 
 
 def test_merlin_agent_compile_builds_make_command(tmp_path):
@@ -583,56 +693,26 @@ def test_merlin_execute_command_no_wait_and_rpc_error(monkeypatch):
         client.execute_command("agent-3", "shell whoami", timeout_s=1)
 
 
-class _ScriptedSocket:
-    def __init__(self, data: bytes):
-        self.data = data
-        self.pos = 0
-        self.timeout = 0.01
-        self.sent = bytearray()
-        self.closed = False
-
-    def settimeout(self, timeout):
-        self.timeout = timeout
-
-    def sendall(self, data):
-        self.sent.extend(data)
-
-    def recv(self, length):
-        if self.pos >= len(self.data):
-            import time
-
-            time.sleep(min(self.timeout, 0.01))
-            raise TimeoutError("would block")
-        end = min(len(self.data), self.pos + length)
-        out = self.data[self.pos:end]
-        self.pos = end
-        return out
-
-    def close(self):
-        self.closed = True
-
-
-def test_merlin_listen_stream_decodes_multiple_messages_and_acks_settings(monkeypatch):
+def test_merlin_listen_stream_returns_messages_until_quiet_timeout(monkeypatch):
     module = _callback_module()
-    m1 = _rpc_message(2, "Results of job J1 for agent A at time")
-    m2 = _rpc_message(5, "hello stream")
-    framed1 = b"\x00" + struct.pack(">I", len(m1)) + m1
-    framed2 = b"\x00" + struct.pack(">I", len(m2)) + m2
-    # Split the second gRPC message across two DATA frames.
-    frames = (
-        module._frame(module._FRAME_SETTINGS, 0, 0)
-        + module._frame(module._FRAME_HEADERS, module._FLAG_END_HEADERS, 1, b"")
-        + module._frame(module._FRAME_DATA, 0, 1, framed1 + framed2[:3])
-        + module._frame(module._FRAME_DATA, 0, 1, framed2[3:])
-    )
-    sock = _ScriptedSocket(frames)
-    monkeypatch.setattr(module, "_wrap_socket", lambda settings: sock)
-    settings = module.MerlinConfig(host="127.0.0.1", port=50051, password="merlin")
-    messages = module.grpc_listen_messages(settings, "rpc-client", quiet_timeout_s=0.05, timeout_s=0.2)
-    assert messages == [m1, m2]
-    # The client acknowledged the server SETTINGS frame.
-    assert sock.sent.count(bytes([module._FRAME_SETTINGS, module._FLAG_ACK])) >= 1
-    assert sock.closed is True
+    handler = _FakeMerlinHandler()
+    handler.listen_messages = [
+        rpc_pb2.Message(level=2, message="Results of job J1 for agent A at time"),
+        rpc_pb2.Message(level=5, message="hello stream"),
+    ]
+    handler.listen_hold_s = 1.0
+    with _fake_merlin_server(handler) as port:
+        monkeypatch.setattr(module, "_ssl_context", lambda settings: None)
+        settings = module.MerlinConfig(host="127.0.0.1", port=port, password="merlin")
+        started = time.monotonic()
+        messages = module.grpc_listen_messages(
+            settings, "rpc-client", quiet_timeout_s=0.05, timeout_s=0.5
+        )
+        elapsed = time.monotonic() - started
+    assert messages == [message.SerializeToString() for message in handler.listen_messages]
+    assert elapsed < 0.5
+    assert handler.authorization == ["merlin"]
+    assert handler.requests[0].id == "rpc-client"
 
 
 def test_callback_base_normalizes_command_result():
@@ -657,40 +737,18 @@ def test_callback_base_normalizes_command_result():
     }
 
 
-def test_merlin_unary_large_request_obeys_http2_flow_control(monkeypatch):
+def test_merlin_unary_large_request_roundtrips(monkeypatch):
     module = _callback_module()
-    payload = b"A" * 200000
-    request = _pb_string(1, payload.decode("ascii"))
-    response_msg = b"hello"
-    framed_response = b"\x00" + struct.pack(">I", len(response_msg)) + response_msg
-    server_frames = (
-        module._frame(module._FRAME_SETTINGS, 0, 0)
-        + module._frame(module._FRAME_WINDOW_UPDATE, 0, 0, struct.pack(">I", 1_000_000))
-        + module._frame(module._FRAME_WINDOW_UPDATE, 0, 1, struct.pack(">I", 1_000_000))
-        + module._frame(module._FRAME_DATA, module._FLAG_END_STREAM, 1, framed_response)
-    )
-    sock = _ScriptedSocket(server_frames)
-    monkeypatch.setattr(module, "_wrap_socket", lambda settings: sock)
-    settings = module.MerlinConfig(host="127.0.0.1", port=50051, password="merlin")
-    assert module.grpc_unary(settings, module.EXECUTE_PE_ENDPOINT, request) == response_msg
-
-    # Reassemble client DATA frames and verify none exceeded the HTTP/2 frame
-    # size or the peer's initial 65535-byte connection window.
-    data = bytes(sock.sent)
-    preface_len = len(module._CLIENT_PREFACE)
-    frame_bytes = data[preface_len:]
-    pos = 0
-    body = bytearray()
-    sizes = []
-    while pos + 9 <= len(frame_bytes):
-        length = int.from_bytes(frame_bytes[pos : pos + 3], "big")
-        frame_type = frame_bytes[pos + 3]
-        stream_id = struct.unpack(">I", frame_bytes[pos + 5 : pos + 9])[0] & 0x7FFFFFFF
-        frame_payload = frame_bytes[pos + 9 : pos + 9 + length]
-        pos += 9 + length
-        if frame_type == module._FRAME_DATA and stream_id == 1:
-            sizes.append(length)
-            body.extend(frame_payload)
-    assert body == b"\x00" + struct.pack(">I", len(request)) + request
-    assert max(sizes) <= 16384
-    assert len(sizes) > 1
+    handler = _FakeMerlinHandler()
+    with _fake_merlin_server(handler) as port:
+        monkeypatch.setattr(module, "_ssl_context", lambda settings: None)
+        settings = module.MerlinConfig(host="127.0.0.1", port=port, password="merlin")
+        payload = "A" * 200000
+        request = rpc_pb2.AgentCMD(
+            ID="agent-1", arguments=["execute-pe", payload]
+        ).SerializeToString()
+        response = module.grpc_unary(settings, module.EXECUTE_PE_ENDPOINT, request)
+    assert module.decode_pb_message(response)["message"] == "ok"
+    assert handler.authorization == ["merlin"]
+    assert handler.requests[0].ID == "agent-1"
+    assert handler.requests[0].arguments == ["execute-pe", payload]

@@ -84,7 +84,11 @@ We now have a `plugin/c2/config.json`.
 
 ## Run it
 
-Initialize the project with the `plugin/c2/config.json`. This will show if it works:
+Initialize the project with the `plugin/c2/config.json`. 
+
+Make sure to start the C2, and configure the listeners. 
+
+Initialize the project. This will also show if it works:
 
 ```
 python -m mutagen_ice.cli init plugin/c2/config.json
@@ -125,9 +129,9 @@ See [plugin/](https://github.com/dobin/MutaGen-ICE/tree/master/plugin)
 | --- | --- |
 | `init <config>` | Initialize the working copy and persistent worktree, verify the build/tests, and register the project. |
 | `run <project-or-config> [--iterations N] [--table]` | Run the optimization loop. `--table` prints an experiment overview when it finishes. |
-| `scenario <project-or-config> [--scenario NAME]` | Run configured C2 scenarios against the last completed `run` result. |
+| `scenario <project-or-config> [--scenario NAME]` | Run configured C2 scenarios against the last completed `run` result; prints concise command status and DetonatorAgent detection/alerts. |
 | `history <project-or-config> [--table]` | Print experiment records as JSON lines, or use `--table` for a readable overview. |
-| `export <project-or-config> [-o file.md]` | Export all experiment phases to Markdown; by default, writes to `<work_dir>/history.md`. |
+| `export <project-or-config> [-o file.md]` | Export all experiment phases and C2 scenario runs to Markdown; by default, writes to `<work_dir>/history.md`. |
 | `reset <project-or-config> [-y]` | Remove the experiment database, artifacts, worktrees, and candidate refs while keeping the registered project and imported working copy. |
 | `delete <project-or-config> [-y]` | Delete the project registration and work directory. The original `source_path` is not touched. |
 

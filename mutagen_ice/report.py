@@ -395,11 +395,116 @@ def _short_sha(commit: Any) -> str:
     return str(commit)[:12] if commit else "-"
 
 
+def _render_scenario_step(step: Any) -> list[str]:
+    step = _load(step)
+    if not isinstance(step, dict):
+        return [f"- {_one_line(step)}"]
+    state = "OK" if step.get("ok") else "FAILED"
+    lines = [f"- **`{_one_line(step.get('command') or '-')}`** — {state}"]
+    if step.get("reason"):
+        lines.append(f"  - Reason: {_one_line(step['reason'])}")
+    return lines
+
+
+def _render_scenario_result(result: Any) -> list[str]:
+    result = _load(result)
+    if not isinstance(result, dict):
+        return []
+    state = "PASS" if result.get("ok") else "FAIL"
+    lines = [f"#### Scenario: {result.get('name') or '-'} — {state}", ""]
+    lines.append(f"- **Reason:** {_one_line(result.get('reason') or '-')}")
+    if result.get("execution_ok") is not None:
+        lines.append(f"- **Commands executed:** {result.get('execution_ok')}")
+    if result.get("detected") is not None:
+        lines.append(
+            f"- **EDR detection:** detected={result.get('detected')}, "
+            f"{result.get('alert_count', len(result.get('alerts') or []))} alert(s)"
+        )
+    if result.get("undetected") is not None:
+        lines.append(f"- **Undetected:** {result.get('undetected')}")
+    if result.get("duration_s") is not None:
+        lines.append(f"- **Duration:** {float(result['duration_s']):.2f}s")
+    if result.get("raw_path"):
+        lines.append(f"- **Result artifact:** `{result['raw_path']}`")
+    alerts = _alerts(result)
+    if alerts:
+        lines.append("- **Alert details:**")
+        for alert in alerts:
+            title = alert.get("title") or alert.get("category") or alert.get("source") or "alert"
+            bits = []
+            for key, label in (
+                ("severity", "severity"),
+                ("category", "category"),
+                ("source", "source"),
+                ("detectionSource", "detection source"),
+                ("detectedAt", "detected at"),
+            ):
+                if alert.get(key):
+                    bits.append(f"{label}: {_one_line(alert[key])}")
+            lines.append(f"  - **{_one_line(title)}**" + (f" — {', '.join(bits)}" if bits else ""))
+    steps = result.get("steps") or []
+    if steps:
+        lines.extend(["", "**Commands:**", ""])
+        for step in steps:
+            lines.extend(_render_scenario_step(step))
+    lines.append("")
+    return lines
+
+
+def format_scenarios_markdown(scenario_runs: Sequence[dict]) -> str:
+    """Human-readable Markdown report of recorded C2 scenario runs."""
+    if not scenario_runs:
+        return ""
+    lines = ["## C2 scenario runs", ""]
+    for run in scenario_runs:
+        summary = _load(run.get("summary"))
+        if not isinstance(summary, dict):
+            summary = {}
+        run_id = run.get("id", summary.get("scenario_run_id", "?"))
+        status = summary.get("status") or run.get("status") or "-"
+        lines.extend([f"### Scenario run {run_id} — {status}", ""])
+        commit = run.get("commit_sha") or summary.get("commit")
+        if commit:
+            lines.append(f"- **Commit:** `{commit}`")
+        if run.get("run_snapshot_id") is not None or summary.get("snapshot_id") is not None:
+            lines.append(
+                f"- **Snapshot:** {run.get('run_snapshot_id', summary.get('snapshot_id'))}"
+            )
+        if run.get("created_at"):
+            lines.append(f"- **Started:** {run['created_at']}")
+        if run.get("completed_at"):
+            lines.append(f"- **Completed:** {run['completed_at']}")
+        if summary.get("detected") is not None:
+            lines.append(
+                f"- **EDR detection:** detected={summary.get('detected')}, "
+                f"{summary.get('alert_count', len(summary.get('alerts') or []))} alert(s)"
+            )
+        if summary.get("undetected") is not None:
+            lines.append(f"- **Undetected:** {summary.get('undetected')}")
+        if summary.get("error"):
+            lines.append(f"- **Error:** {_one_line(summary['error'])}")
+        if summary.get("detonation_artifact"):
+            lines.append(f"- **Detonation artifact:** `{summary['detonation_artifact']}`")
+        lines.append("")
+        detonation = summary.get("detonation")
+        if isinstance(detonation, dict):
+            lines.extend(["**Detonation metrics:**", ""])
+            lines.extend(_render_metrics(detonation))
+            lines.append("")
+        scenarios = summary.get("scenarios")
+        if not scenarios:
+            scenarios = run.get("results") or []
+        for result in scenarios:
+            lines.extend(_render_scenario_result(result))
+    return "\n".join(lines).rstrip() + "\n"
+
+
 def format_experiments_markdown(
     project_id: str,
     project: dict | None = None,
     experiments: Sequence[dict] = (),
     oracle_runs: dict[int, list[dict]] | None = None,
+    scenario_runs: Sequence[dict] = (),
 ) -> str:
     """Full human-readable Markdown report of every experiment and its phases."""
     oracle_runs = oracle_runs or {}
@@ -419,7 +524,11 @@ def format_experiments_markdown(
 
     if not experiments:
         lines.append("No experiments recorded yet.")
-        return "\n".join(lines) + "\n"
+        lines.append("")
+        scenario_md = format_scenarios_markdown(scenario_runs)
+        if scenario_md:
+            lines.append(scenario_md.rstrip("\n"))
+        return "\n".join(lines).rstrip() + "\n"
 
     lines.extend(
         [
@@ -523,5 +632,10 @@ def format_experiments_markdown(
         if runs:
             lines.extend(_render_oracle_runs(runs))
             lines.append("")
+
+    scenario_md = format_scenarios_markdown(scenario_runs)
+    if scenario_md:
+        lines.append(scenario_md.rstrip("\n"))
+        lines.append("")
 
     return "\n".join(lines).rstrip() + "\n"

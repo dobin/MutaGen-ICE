@@ -20,13 +20,14 @@ plugin/merlin/agent_compile.py \
   --proto h2c \
   --url http://192.168.88.13:8443/ \
   --psk notmerlin \
+  --sleep 1s \
   --out bin/merlinAgent-Windows-x64.exe
 ```
 
 This is equivalent to running the following in the candidate source tree:
 
 ```bash
-make windows PROTO=h2c URL=http://192.168.88.13:8443/ PSK=notmerlin
+make windows PROTO=h2c URL=http://192.168.88.13:8443/ PSK=notmerlin SLEEP=1s
 ```
 
 The Makefile writes its output to `bin/v<version>/<git-build>/merlinAgent-Windows-x64.exe`
@@ -114,7 +115,7 @@ PY
 `config.json` uses:
 - source: `/home/dobin/repos/merlin-agent` (copied to `.mutagen/merlin/repo`),
 - work tree: `.mutagen/merlin/`,
-- build: `plugin/merlin/agent_compile.py --root . --proto h2c --url http://192.168.88.13:8443/ --psk notmerlin --out bin/merlinAgent-Windows-x64.exe`,
+- build: `plugin/merlin/agent_compile.py --root . --proto h2c --url http://192.168.88.13:8443/ --psk notmerlin --sleep 1s --out bin/merlinAgent-Windows-x64.exe`,
 - output: `bin/merlinAgent-Windows-x64.exe` (ignored by merlin-agent's `bin` rule),
 - callback detection: `type: "merlin"` on `127.0.0.1:50051` with password `merlin`.
 
@@ -139,14 +140,16 @@ The Merlin callback integration supports Merlin scenarios using Merlin CLI synta
   "runtime_s": 60,
   "scenarios": [
     {
-      "name": "command_execution",
-      "commands": ["shell echo merlin-scenario-ok"],
-      "expect_contains": ["merlin-scenario-ok"]
+      "name": "local_program_execution",
+      "description": "Execute tasklist.exe through the Merlin agent using shell and run",
+      "commands": ["shell tasklist.exe", "run tasklist.exe"],
+      "expect_contains": ["Image Name", "tasklist.exe"]
     },
     {
-      "name": "process_injection",
-      "commands": ["execute-shellcode remote 1234 0x90,0x90"],
-      "expect_contains": ["method successfully executed"]
+      "name": "remote_program_execution",
+      "description": "Upload tasklist.exe and execute it via the spawn-to process with execute-pe",
+      "commands": ["execute-pe /home/dobin/.wine/drive_c/windows/system32/tasklist.exe"],
+      "expect_contains": ["Image Name", "tasklist.exe"]
     }
   ]
 }

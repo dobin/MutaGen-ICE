@@ -11,6 +11,7 @@
     "--proto", "h2c",
     "--url", "http://192.168.88.13:8443/",
     "--psk", "notmerlin",
+    "--sleep", "1s",
     "--out", "bin/merlinAgent-Windows-x64.exe"
   ],
   "exe_path": "bin/merlinAgent-Windows-x64.exe",
@@ -56,17 +57,22 @@
     "timeout_s": 120,
     "scenarios": [
       {
-        "name": "command_execution",
-        "description": "Run a shell command through the Merlin agent",
-        "commands": ["shell echo merlin-scenario-ok"],
-        "expect_contains": ["merlin-scenario-ok"],
+        "name": "local_program_execution",
+        "description": "Execute tasklist.exe through the Merlin agent using shell and run",
+        "commands": [
+          "shell tasklist.exe",
+          "run tasklist.exe"
+        ],
+        "expect_contains": ["Image Name", "tasklist.exe"],
         "timeout_s": 30
       },
       {
-        "name": "process_injection_self",
-        "description": "Execute shellcode in the Merlin agent process; replace with execute-shellcode remote <pid> <shellcode> for remote injection",
-        "commands": ["execute-shellcode self c3"],
-        "expect_contains": ["Shellcode self method successfully executed"],
+        "name": "remote_program_execution",
+        "description": "Upload tasklist.exe and execute it via the spawn-to process with execute-pe",
+        "commands": [
+          "execute-pe /home/dobin/.wine/drive_c/windows/system32/tasklist.exe"
+        ],
+        "expect_contains": ["Image Name", "tasklist.exe"],
         "timeout_s": 30
       }
     ]

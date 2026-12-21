@@ -100,6 +100,7 @@ def main(argv: list[str] | None = None) -> int:
     db = Database(cfg.db_path)
 
     if args.cmd == "scenario":
+        from .report import detection_summary
         from .scenarios import ScenarioError, run_scenarios
 
         try:
@@ -113,9 +114,31 @@ def main(argv: list[str] | None = None) -> int:
         for result in summary.get("scenarios", []):
             state = "PASS" if result.get("ok") else "FAIL"
             print(f"[{state}] {result.get('name')}: {result.get('reason')}")
+            for step in result.get("steps", []):
+                step_state = "OK" if step.get("ok") else "FAIL"
+                line = f"    [{step_state}] {step.get('command')}"
+                if step.get("reason"):
+                    line += f" — {step['reason']}"
+                print(line)
+            if result.get("raw_path"):
+                print(f"    artifact: {result.get('raw_path')}")
+        detonation = summary.get("detonation")
+        if isinstance(detonation, dict):
+            print(f"detection: {detection_summary(detonation)}")
+            alerts = summary.get("alerts") or []
+            for alert in alerts:
+                if not isinstance(alert, dict):
+                    continue
+                bits = []
+                for key in (
+                    "severity", "category", "source", "detectionSource", "detectedAt",
+                ):
+                    if alert.get(key):
+                        bits.append(f"{key}={alert[key]}")
+                title = alert.get("title") or alert.get("category") or alert.get("source") or "alert"
+                print(f"    alert: {title}" + (f" ({', '.join(bits)})" if bits else ""))
         if summary.get("error"):
             print(f"error: {summary['error']}", file=sys.stderr)
-            return 1
         passed = summary.get("passed", 0)
         failed = summary.get("failed", 0)
         print(
@@ -138,8 +161,17 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "export":
         experiments = db.experiment_records(cfg.project_id)
         runs = {exp["id"]: db.oracle_runs(exp["id"]) for exp in experiments}
+        scenario_runs = []
+        for run in db.scenario_runs(cfg.project_id):
+            results = db.scenario_results(run["id"])
+            run["results"] = [item["result"] for item in results]
+            scenario_runs.append(run)
         markdown = format_experiments_markdown(
-            cfg.project_id, db.project(cfg.project_id), experiments, runs
+            cfg.project_id,
+            db.project(cfg.project_id),
+            experiments,
+            runs,
+            scenario_runs=scenario_runs,
         )
         dest = Path(args.output) if args.output else cfg.work_dir / "history.md"
         dest.parent.mkdir(parents=True, exist_ok=True)

@@ -14,9 +14,10 @@ from __future__ import annotations
 import json
 import logging
 import re
+import signal
 import subprocess
 import time
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Callable
 
@@ -29,7 +30,8 @@ from .functionality import (
     derive_functionality_command,
 )
 from .gitmgr import GitManager
-from .oracle import _last_json_object
+from .oracle import _json_error_detail, _last_json_object
+from .report import detection_summary
 from .util import format_command
 
 log = logging.getLogger("mutagen_ice")
@@ -48,12 +50,24 @@ class ScenarioResult:
     duration_s: float
     callback_id: str | None = None
     raw_path: str | None = None
+    execution_ok: bool | None = None
+    execution_reason: str | None = None
+    detected: bool | None = None
+    undetected: bool | None = None
+    alerts: list[dict] = field(default_factory=list)
+    alert_count: int | None = None
 
     def to_dict(self) -> dict:
         return {
             "name": self.name,
             "ok": self.ok,
             "reason": self.reason,
+            "execution_ok": self.execution_ok,
+            "execution_reason": self.execution_reason,
+            "detected": self.detected,
+            "undetected": self.undetected,
+            "alerts": self.alerts,
+            "alert_count": self.alert_count,
             "steps": self.steps,
             "duration_s": self.duration_s,
             "callback_id": self.callback_id,
@@ -64,7 +78,9 @@ class ScenarioResult:
 def _truncate(text: str, limit: int = 8000) -> str:
     if len(text) <= limit:
         return text
-    return "..." + text[-limit:]
+    half = limit // 2
+    omitted = len(text) - limit
+    return f"{text[:half]}\n... [{omitted} chars omitted] ...\n{text[-half:]}"
 
 
 def _normalize_agent_response(response) -> tuple[bool, str, dict]:
@@ -152,6 +168,7 @@ class ScenarioRunner:
     ) -> ScenarioResult:
         start = time.monotonic()
         steps: list[dict] = []
+        full_outputs: list[str] = []
 
         for command in scenario.commands:
             step = {"kind": "agent_command", "command": command, "ok": False}
@@ -163,6 +180,7 @@ class ScenarioRunner:
                     wait_for_result=scenario.wait_for_result,
                 )
                 ok, output, details = _normalize_agent_response(response)
+                full_outputs.append(output)
                 step.update({
                     "ok": ok,
                     "output": _truncate(output),
@@ -176,11 +194,14 @@ class ScenarioRunner:
             except (CallbackError, FunctionalityError, RuntimeError, OSError, TimeoutError) as e:
                 step["reason"] = f"agent command failed: {e}"
                 step["output"] = ""
+                full_outputs.append("")
             steps.append(step)
             if not step["ok"]:
                 break
 
-        combined = "\n".join(str(step.get("output", "")) for step in steps)
+        # Expectations are checked against the complete command output; the
+        # step artifact only stores a head/tail preview.
+        combined = "\n".join(full_outputs)
         reason = "passed"
         ok = all(step["ok"] for step in steps) and bool(steps)
         if not steps:
@@ -214,8 +235,8 @@ class ScenarioRunner:
         self.artifacts_dir.mkdir(parents=True, exist_ok=True)
         safe = re.sub(r"[^A-Za-z0-9_.-]+", "_", result.name) or "scenario"
         path = self.artifacts_dir / f"scenario-{index + 1:02d}-{safe}.json"
-        path.write_text(json.dumps(result.to_dict(), indent=2), encoding="utf-8")
         result.raw_path = str(path)
+        path.write_text(json.dumps(result.to_dict(), indent=2), encoding="utf-8")
 
     def run(
         self,
@@ -248,6 +269,8 @@ class ScenarioRunner:
         log_path = self.artifacts_dir / "detonation.log"
 
         log.info("scenarios: launching %s ...", commit[:10])
+        callback_info: dict | None = None
+        results: list[ScenarioResult] = []
         with log_path.open("w", encoding="utf-8") as log_file:
             try:
                 proc = subprocess.Popen(
@@ -266,59 +289,109 @@ class ScenarioRunner:
                     f"failed to start scenarios command: {e}"
                 ) from e
 
-            callback_info: dict | None = None
             try:
-                callback_info = self.client.wait_for_new_callback(
-                    before_ids, timeout_s=self.callback_timeout
-                )
-            except CallbackError as e:
-                self._stop_process(proc)
-                raise ScenarioError(
-                    f"{self._callback_label()} callback check failed: {e}"
-                ) from e
+                try:
+                    callback_info = self._wait_for_callback(proc, before_ids)
+                except CallbackError as e:
+                    raise ScenarioError(
+                        f"{self._callback_label()} callback check failed: {e}"
+                    ) from e
 
-            if callback_info is None:
-                self._stop_process(proc)
-                raise ScenarioError(
-                    "program did not produce a new "
-                    f"{self._callback_label()} within {self.callback_timeout:g}s "
-                    f"(artifact: {log_path})"
-                )
-            callback_id = str(callback_info.get("id", ""))
-            log.info(
-                "scenarios: new %s %s is active; running %d scenario(s)",
-                self._callback_label(), callback_id or "?", len(scenarios),
-            )
-
-            results: list[ScenarioResult] = []
-            for index, scenario in enumerate(scenarios):
-                log.info("scenario %s: %s", scenario.name, scenario.description or "(no description)")
-                result = self._run_scenario(
-                    index,
-                    scenario,
-                    callback_id=callback_id,
-                )
-                results.append(result)
-                log.info(
-                    "scenario %s: %s (%s)",
-                    scenario.name, "PASS" if result.ok else "FAIL", result.reason,
-                )
-                if on_result is not None:
-                    on_result(index, scenario, result)
-
-            detonation_error = self._wait_detonation(proc, log_path, raw)
-            detonation = self._parse_detonation(raw, log_path)
-            if detonation_error is None and isinstance(detonation, dict):
-                if detonation.get("status") == "error":
-                    detonation_error = str(
-                        detonation.get("error") or detonation.get("message") or "status=error"
+                if callback_info is None:
+                    self._finalize_artifact(log_path, raw)
+                    if proc.poll() is not None:
+                        detail = self._detonation_detail(raw)
+                        suffix = f"\n{detail}" if detail else ""
+                        raise ScenarioError(
+                            f"detonation command exited {proc.returncode} before a new "
+                            f"{self._callback_label()} appeared (artifact: {raw}){suffix}"
+                        )
+                    self._stop_process(proc, graceful=True)
+                    self._finalize_artifact(log_path, raw)
+                    detail = self._detonation_detail(raw)
+                    suffix = f"\n{detail}" if detail else ""
+                    raise ScenarioError(
+                        "program did not produce a new "
+                        f"{self._callback_label()} within {self.callback_timeout:g}s "
+                        f"(artifact: {raw}){suffix}"
                     )
-                elif detonation.get("executionStarted") is False:
-                    detonation_error = "program did not execute"
-            elif detonation_error is None and detonation is None:
-                detonation_error = (
-                    f"detonation command output is not valid JSON (artifact: {raw})"
+                callback_id = str(callback_info.get("id", ""))
+                log.info(
+                    "scenarios: new %s %s is active; running %d scenario(s)",
+                    self._callback_label(), callback_id or "?", len(scenarios),
                 )
+
+                for index, scenario in enumerate(scenarios):
+                    log.info("scenario %s: %s", scenario.name, scenario.description or "(no description)")
+                    result = self._run_scenario(
+                        index,
+                        scenario,
+                        callback_id=callback_id,
+                    )
+                    results.append(result)
+
+                detonation_error = self._wait_detonation(proc, log_path, raw)
+                detonation = self._parse_detonation(raw, log_path)
+                if detonation_error is None and isinstance(detonation, dict):
+                    if detonation.get("status") == "error":
+                        detonation_error = str(
+                            detonation.get("error") or detonation.get("message") or "status=error"
+                        )
+                    elif detonation.get("executionStarted") is False:
+                        detonation_error = "program did not execute"
+                elif detonation_error is None and detonation is None:
+                    detonation_error = (
+                        f"detonation command output is not valid JSON (artifact: {raw})"
+                    )
+
+                alerts: list[dict] = []
+                alert_count = 0
+                detected = False
+                undetected: bool | None = False
+                if isinstance(detonation, dict):
+                    raw_alerts = detonation.get("alerts")
+                    if isinstance(raw_alerts, list):
+                        alerts = [a for a in raw_alerts if isinstance(a, dict)]
+                    alert_count = len(alerts)
+                    count_raw = detonation.get("alert_count")
+                    if isinstance(count_raw, (int, float)) and int(count_raw) > alert_count:
+                        alert_count = int(count_raw)
+                    detected = bool(detonation.get("detected")) or alert_count > 0
+                    undetected = (
+                        detonation_error is None
+                        and detonation.get("detected") is False
+                        and not detected
+                    )
+
+                # Detection is only known after the detonation harness has
+                # observed the full runtime window. Command success is a
+                # precondition; an EDR alert still fails the scenario.
+                for index, result in enumerate(results):
+                    result.execution_ok = result.ok
+                    result.execution_reason = result.reason
+                    result.detected = detected if isinstance(detonation, dict) else None
+                    result.undetected = undetected
+                    result.alerts = alerts
+                    result.alert_count = alert_count
+                    if result.ok and isinstance(detonation, dict) and detected:
+                        result.ok = False
+                        result.reason = (
+                            "commands succeeded, but EDR detected the execution: "
+                            f"{detection_summary(detonation)}"
+                        )
+                    self._write_scenario_artifact(index, result)
+                    log.info(
+                        "scenario %s: %s (%s)",
+                        result.name, "PASS" if result.ok else "FAIL", result.reason,
+                    )
+                    if on_result is not None:
+                        on_result(index, scenarios[index], result)
+            finally:
+                # Always let the detonation harness shut down (and release its
+                # lock / kill the remote process) even if a later step failed.
+                if proc.poll() is None:
+                    self._stop_process(proc, graceful=True)
+                self._finalize_artifact(log_path, raw)
 
         summary = {
             "commit": commit,
@@ -326,6 +399,10 @@ class ScenarioRunner:
             "scenarios": [result.to_dict() for result in results],
             "detonation": detonation,
             "detonation_error": detonation_error,
+            "detected": detected,
+            "undetected": undetected,
+            "alerts": alerts,
+            "alert_count": alert_count,
             "detonation_artifact": str(raw),
             "detonation_log": str(log_path),
             "passed": sum(1 for r in results if r.ok),
@@ -334,13 +411,63 @@ class ScenarioRunner:
         if detonation_error:
             summary["ok"] = False
             summary["error"] = detonation_error
+        elif detected:
+            summary["ok"] = False
+            summary["error"] = (
+                "EDR detected the scenario execution: "
+                f"{detection_summary(detonation)}"
+            )
         else:
             summary["ok"] = all(result.ok for result in results)
         return summary
 
-    def _stop_process(self, proc: subprocess.Popen) -> None:
+    def _wait_for_callback(
+        self, proc: subprocess.Popen, before_ids: set[str]
+    ) -> dict | None:
+        """Wait for a callback while also noticing an early detonation failure."""
+        deadline = time.monotonic() + self.callback_timeout
+        poll = float(getattr(self.client, "poll_interval_s", 0.5))
+        while True:
+            if proc.poll() is not None:
+                return None
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return None
+            step = min(max(poll, 0.05), 1.0, remaining)
+            started = time.monotonic()
+            callback = self.client.wait_for_new_callback(before_ids, timeout_s=step)
+            if callback is not None:
+                return callback
+            # A plugin implementation may return early; avoid a busy loop.
+            spent = time.monotonic() - started
+            if spent < step:
+                remaining = deadline - time.monotonic()
+                if remaining > 0:
+                    time.sleep(min(step - spent, remaining))
+
+    def _finalize_artifact(self, log_path: Path, raw: Path) -> None:
+        if log_path.exists():
+            raw.write_text(log_path.read_text(encoding="utf-8", errors="replace"), encoding="utf-8")
+
+    @staticmethod
+    def _detonation_detail(raw: Path) -> str:
+        if not raw.exists():
+            return ""
+        text = raw.read_text(encoding="utf-8", errors="replace")
+        return _json_error_detail(text) or _failure_detail(text, "")
+
+    def _stop_process(self, proc: subprocess.Popen, *, graceful: bool = False) -> None:
         if proc.poll() is not None:
             return
+        if graceful:
+            # SIGINT lets a cooperative detonation harness run its finally
+            # block (kill remote process, release lock) instead of leaking it.
+            try:
+                proc.send_signal(signal.SIGINT)
+                proc.wait(timeout=5)
+                return
+            except (OSError, ValueError, subprocess.TimeoutExpired):
+                pass
         try:
             proc.terminate()
             proc.wait(timeout=5)
@@ -355,11 +482,10 @@ class ScenarioRunner:
         try:
             returncode = proc.wait(timeout=self.cfg.timeout_s)
         except subprocess.TimeoutExpired:
-            self._stop_process(proc)
-            log_path.replace(raw) if log_path.exists() else None
-            return f"detonation command timed out after {self.cfg.timeout_s}s"
-        if log_path.exists():
-            raw.write_text(log_path.read_text(encoding="utf-8", errors="replace"), encoding="utf-8")
+            self._stop_process(proc, graceful=True)
+            self._finalize_artifact(log_path, raw)
+            return f"detonation command timed out after {self.cfg.timeout_s}s (artifact: {raw})"
+        self._finalize_artifact(log_path, raw)
         if returncode != 0:
             text = raw.read_text(encoding="utf-8", errors="replace") if raw.exists() else ""
             return (
@@ -391,6 +517,35 @@ def _effective_config(cfg: Config, snapshot: dict) -> Config:
     return replace(cfg, **updates) if updates else cfg
 
 
+def _resolve_run_snapshot(cfg: Config, db: Database, snapshot: dict | None) -> dict | None:
+    if snapshot is not None:
+        return snapshot
+    snapshot = db.latest_run_snapshot(cfg.project_id)
+    if snapshot is not None:
+        return snapshot
+    # Legacy projects created before run snapshots exist still have the last
+    # accepted best commit in the projects table. Import it once as an
+    # immutable snapshot so existing projects can run scenarios without redoing
+    # the optimization loop.
+    project = db.project(cfg.project_id)
+    if not project or not project.get("best_commit"):
+        return None
+    meta = snapshot_config(cfg)
+    meta["legacy_backfill"] = True
+    if project.get("updated_at"):
+        meta["legacy_project_updated_at"] = project["updated_at"]
+    snapshot_id = db.record_run_snapshot(
+        cfg.project_id, str(project["best_commit"]), meta
+    )
+    snapshot = db.run_snapshot(snapshot_id)
+    log.warning(
+        "project %s has no completed run snapshot; imported legacy best commit %s "
+        "as snapshot %d",
+        cfg.project_id, str(project["best_commit"])[:10], snapshot_id,
+    )
+    return snapshot
+
+
 def run_scenarios(
     cfg: Config,
     db: Database,
@@ -404,7 +559,7 @@ def run_scenarios(
         raise ScenarioError(
             "no c2_scenarios are configured (add an enabled 'c2_scenarios' section)"
         )
-    snapshot = snapshot or db.latest_run_snapshot(cfg.project_id)
+    snapshot = _resolve_run_snapshot(cfg, db, snapshot)
     if snapshot is None:
         raise ScenarioError(
             f"no completed run result for project {cfg.project_id!r}; "

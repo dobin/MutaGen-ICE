@@ -33,3 +33,20 @@ Legend: ✔ = I read it in the vendor docs just now; ~ = from memory, confirm wi
 Two accuracy caveats: (1) for **Mythic** the commands are the *agent's*, not the framework's — Apollo is the reference; Poseidon (Linux/macOS) has basically no Windows-style injection. (2) **AdaptixC2**'s Beacon is documented as deliberately not OPSEC-hardened ("not designed for AV/EDR evasion"), so its injection story lives in Extension-Kit A xScript modules rather than the base agent.
 
 Want me to pull the actual repos for PoshC2 / Covenant / SharpC2 and fill in the ~ cells from source (their implant command dispatchers), so the table is fully verified?
+
+## Migration support
+
+| Framework | `migrate`? | Command | What it actually does |
+|---|---|---|---|
+| **Metasploit / Meterpreter** | ✅ Yes | `meterpreter > migrate <pid>`<br>`post/windows/manage/migrate` (auto-pick) | Reflectively loads Meterpreter into the target process and ends the old one. **Same session ID continues**, `getpid` now reports the new PID. Handles 32↔64-bit by loading the matching Meterpreter. Needs same-user access (+ adequate rights for the target) |
+| **Sliver** | ✅ Yes | `migrate <pid>` | Help text is literally *"Migrate into a remote process"*. Reflectively maps the implant into the target process; **the same session continues**. Related but different: `spawndll` and `sideload` both start a *new* host process |
+| **PoshC2** | ✅ Yes | `Invoke-Migrate -ProcessPath C:\Windows\System32\cmd.exe` (in the implant), plus `inject` | Injects a copy of the implant into the chosen process and exits the original. Config knob: **`DefaultMigrationProcess`** — and its default is `C:\Windows\System32\netsh.exe`, which Nettitude themselves published as an IOC. Change it in your lab |
+| **Mythic → Apollo** | ❌ No | — | Verified against Apollo's full command list: there is no `migrate`. Emulate with `inject` (builds Apollo shellcode, delegates to `shinject`, auto-links SMB/TCP P2P) or `spawn`, then `exit` the old callback |
+| **Havoc (Demon)** | ❌ No | — | Demon's documented command set has no `migrate`. Use the `shellcode` module (shellcode → PID) or `dll` module, then `exit`. `Spawn64`/`Spawn86` only set the host process for post-ex fork&run modules — it is *not* migration |
+| **Merlin** | ❌ No | — | Use `execute-shellcode remote <pid> <shellcode>` (CreateRemoteThreadEx), `rtlcreateuserthread`, or `userapc`. New agent, new GUID. Merlin's docs even warn that if you inject a beacon and then exit it, the host process dies with it |
+| **Empire** | ⚠️ Module only | `usemodule powershell/management/shinject` ("injects a PIC shellcode payload into a target process") | No top-level migrate verb — the classic "how do I migrate?" Empire answer is the `shinject` module. Empire 7 adds C# and BOF modules for the same job |
+| **AdaptixC2 (Beacon)** | ❌ No | — | Beacon's documented command set is `ps list/kill/run`, `execute bof`, `jobs`, `link`, `sleep`, `terminate thread/process`, files/exfil/tunnels — no migrate, no inject. Shellcode injection comes from the Extension-Kit `Injection-BOF` AxScript modules |
+| **Covenant (Grunt)** | ~ Unverified | — | .NET Grunt; the UI task list has injection/migration-style tasks, but I couldn't confirm names (project unmaintained since ~2021) |
+| **SharpC2 (Drone)** | ~ Unverified | — | No documented migrate; assume inject-then-kill |
+| **Caldera / Villain / NimPlant / Deimos** | ❌ No | — | No migrate concept (Caldera is ability-driven; Villain is a shell handler) |
+| **Cobalt Strike** *(commercial, for reference)* | ✅ Yes | `beacon> migrate <pid>` | The original. `spawnto` is the separate fork&run host setting |

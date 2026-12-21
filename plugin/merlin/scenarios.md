@@ -1,0 +1,58 @@
+# Merlin scenarios
+
+Configured in `plugin/merlin/config.json` under `c2_scenarios`.
+
+## Scenario commands
+
+The Merlin callback plugin translates scenario `commands` using Merlin CLI syntax into gRPC calls and polls job completion/results from the server's `GetAllJobs`/`Listen` APIs:
+
+| Scenario command | Merlin RPC | Notes |
+| --- | --- | --- |
+| `shell <command...>` | `CMD` | Runs through the agent's default shell (`%COMSPEC% /c` on Windows). |
+| `run <program> [args...]` | `CMD` | Direct process execution via the agent, no shell. `exec` is an alias. |
+| `execute-shellcode self <shellcode>` | `ExecuteShellcode` | Allocates and executes shellcode in the agent process (`<shellcode>` may be a file path, hex like `0x90,0x90`, or base64). |
+| `execute-shellcode remote <pid> <shellcode>` | `ExecuteShellcode` | `CreateRemoteThreadEx` injection into `<pid>`. Methods `RtlCreateUserThread` and `UserAPC` are also supported. |
+| `execute-assembly <file> [args] [spawnto] [spawnto args]` | `ExecuteAssembly` | Uploads a local .NET assembly, converts to shellcode, and executes/injects it via the spawn-to process. |
+| `execute-pe <file> [args] [spawnto] [spawnto args]` | `ExecutePE` | Same as `execute-assembly` for a PE file. |
+
+A failed job or non-empty agent stderr marks the scenario failed; job stdout is returned as the command output for `expect_contains`/`expect_regex`.
+
+
+## Local program execution (`local_program_execution`)
+
+Executes the Windows `tasklist.exe` binary already present on the target through
+the Merlin agent:
+
+1. `shell tasklist.exe` — via the agent's default shell (`CMD` RPC).
+2. `run tasklist.exe` — direct process execution without a shell (`CMD` RPC).
+
+Expectation: command output contains `Image Name` and `tasklist.exe`, and
+DetonatorAgent reports no EDR alerts during the full scenario runtime. Command
+success is only a precondition; alerts emitted during or shortly after execution
+fail the scenario.
+
+## Remote program execution (`remote_program_execution`)
+
+1. `execute-pe <local tasklist.exe>` — uploads the PE, converts it to shellcode
+   on the server, and executes it via the spawn-to process (`ExecutePE` RPC).
+   The scenario uses the local copy at
+   `/home/dobin/.wine/drive_c/windows/system32/tasklist.exe` because the
+   callback plugin reads the PE file from the MutaGen-ICE host before uploading.
+
+Expectation: command output contains `Image Name` and `tasklist.exe`, and
+DetonatorAgent reports no EDR alerts during the full scenario runtime. Command
+success is only a precondition; alerts emitted during or shortly after execution
+fail the scenario.
+
+`execute-assembly` is intentionally not included (it is .NET-based).
+
+Notes:
+- The build command uses `--sleep 1s` (Merlin's default is `30s`) so agent
+  commands are picked up and their results collected within the per-scenario
+  timeouts.
+- The Merlin server needs an H2C listener on port 8443 (PSK `notmerlin`) before
+  running scenarios; create/start it from `merlinCLI` after every server restart.
+- `execute-pe` converts the PE to shellcode with Donut and injects it into the
+  spawn-to process. Use a native Windows PE: Wine builtin executables such as
+  `tasklist.exe` can hang when converted/injected, even though `shell`/`run`
+  execute them normally.

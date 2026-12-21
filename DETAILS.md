@@ -5,7 +5,7 @@ Nothing needs to be copied for the agents: `agents/*.md` stay in this repo. On e
 
 ### C2 scenarios after `run`
 
-The optimization loop saves an immutable snapshot of the final accepted best commit each time `run` completes. The `scenario` command pins the latest snapshot (so only a new completed `run` changes the seed) and runs C2 scenarios against a freshly launched beacon from that commit, without changing the project best commit.
+The optimization loop saves an immutable snapshot of the final accepted best commit each time `run` completes. The `scenario` command pins the latest snapshot (so only a new completed `run` changes the seed) and runs C2 scenarios against a freshly launched beacon from that commit, without changing the project best commit. Projects created before snapshots existed are migrated automatically on the first `scenario` run: their existing `projects.best_commit` is imported once as a legacy snapshot (marked `legacy_backfill` in its metadata), so there is no need to redo `run`.
 
 Configure scenarios in `config.json` under `c2_scenarios`. Detonation settings (`droppath`, `runtime_s`, `command`) and the callback plugin are inherited from `functionality_check` unless overridden:
 
@@ -35,23 +35,10 @@ Configure scenarios in `config.json` under `c2_scenarios`. Detonation settings (
 ```
 
 - `commands` are C2 agent commands sent through the callback plugin's `execute_command()` (for example AdaptixC2 `/agent/command/raw`, which also polls `/agent/task/list` for the result). `wait_for_result` (default `true`) controls whether the runner waits for a completed task result.
-- `expect_contains` (every string) and `expect_regex` are checked against combined command output.
-- Scenarios are independent and persisted per run (`scenario_runs` / `scenario_results` tables); `scenario <project>` prints each result, exits non-zero if any fail, and accepts `--scenario NAME` (repeatable) to run a subset.
-
-#### Merlin scenario commands
-
-The Merlin callback plugin translates scenario `commands` using Merlin CLI syntax into gRPC calls and polls job completion/results from the server's `GetAllJobs`/`Listen` APIs:
-
-| Scenario command | Merlin RPC | Notes |
-| --- | --- | --- |
-| `shell <command...>` | `CMD` | Runs through the agent's default shell (`%COMSPEC% /c` on Windows). |
-| `run <program> [args...]` | `CMD` | Direct process execution via the agent, no shell. `exec` is an alias. |
-| `execute-shellcode self <shellcode>` | `ExecuteShellcode` | Allocates and executes shellcode in the agent process (`<shellcode>` may be a file path, hex like `0x90,0x90`, or base64). |
-| `execute-shellcode remote <pid> <shellcode>` | `ExecuteShellcode` | `CreateRemoteThreadEx` injection into `<pid>`. Methods `RtlCreateUserThread` and `UserAPC` are also supported. |
-| `execute-assembly <file> [args] [spawnto] [spawnto args]` | `ExecuteAssembly` | Uploads a local .NET assembly, converts to shellcode, and executes/injects it via the spawn-to process. |
-| `execute-pe <file> [args] [spawnto] [spawnto args]` | `ExecutePE` | Same as `execute-assembly` for a PE file. |
-
-A failed job or non-empty agent stderr marks the scenario failed; job stdout is returned as the command output for `expect_contains`/`expect_regex`.
+- `expect_contains` (every string) and `expect_regex` are checked against the complete combined command output. Command execution is only a precondition.
+- The scenario run is only successful when DetonatorAgent also reports `detected: false` / `0 alerts` after the full `runtime_s` observation window (so delayed alerts are included). A detected run fails the scenarios and exposes the alert list in the CLI output, DB summary and artifacts.
+- Scenarios are independent and persisted per run (`scenario_runs` / `scenario_results` tables); `scenario <project>` prints each result, concise per-command status and the EDR detection summary/alerts, exits non-zero if any fail, and accepts `--scenario NAME` (repeatable) to run a subset. Full command output remains in the scenario result artifact JSON.
+- `export <project>` also includes a "C2 scenario runs" section with detonation metrics, alerts and per-scenario command status (without dumping command output; see the artifacts for full output).
 
 In `config.json`, `source_path` is your original project and `init` copies it to `<work_dir>/repo` (the working copy). `exe_path` is the built executable relative to the repo root. Builds are project-specific: use whatever `build_command` your project needs (`make`, mingw, zig, ...). For an MSVC project on Windows set `"msvc": true`; `msbuild` is then found via vswhere when it is not on PATH. This lookup is skipped on Linux (and when `msvc` is false), where tools are expected on PATH.
 

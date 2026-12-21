@@ -51,11 +51,14 @@ _FRAME_RST_STREAM = 0x3
 _FRAME_SETTINGS = 0x4
 _FRAME_PING = 0x6
 _FRAME_GOAWAY = 0x7
+_FRAME_WINDOW_UPDATE = 0x8
 _FRAME_CONTINUATION = 0x9
 _FLAG_END_STREAM = 0x1
 _FLAG_ACK = 0x1
 _FLAG_END_HEADERS = 0x4
 _CLIENT_PREFACE = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"
+_DEFAULT_WINDOW = 65535
+_DEFAULT_MAX_FRAME_SIZE = 16384
 
 
 @dataclass
@@ -418,10 +421,14 @@ def _wrap_socket(settings: MerlinConfig) -> socket.socket:
     return sock
 
 
-def _send_grpc_request(
-    sock: socket.socket, settings: MerlinConfig, method_path: str, request: bytes
+def _grpc_framed(request: bytes) -> bytes:
+    return b"\x00" + struct.pack(">I", len(request)) + request
+
+
+def _send_grpc_start(
+    sock: socket.socket, settings: MerlinConfig, method_path: str
 ) -> None:
-    """Send an HTTP/2 gRPC request stream on a freshly opened connection."""
+    """Send the client preface, SETTINGS and request HEADERS (stream 1)."""
     authority = f"{settings.host}:{int(settings.port)}"
     headers = [
         (":method", "POST"),
@@ -434,31 +441,67 @@ def _send_grpc_request(
         ("grpc-accept-encoding", "identity"),
         ("user-agent", "mutagen-ice/1.0"),
     ]
-    # A unary gRPC request body is one length-prefixed message. An empty
-    # google.protobuf.Empty message is encoded as zero bytes.
-    framed = b"\x00" + struct.pack(">I", len(request)) + request
     sock.sendall(_CLIENT_PREFACE)
     sock.sendall(_frame(_FRAME_SETTINGS, 0, 0))
     sock.sendall(
         _frame(_FRAME_HEADERS, _FLAG_END_HEADERS, 1, encode_hpack_headers(headers))
     )
-    sock.sendall(_frame(_FRAME_DATA, _FLAG_END_STREAM, 1, framed))
+
+
+def _send_grpc_request(
+    sock: socket.socket, settings: MerlinConfig, method_path: str, request: bytes
+) -> None:
+    """Send an HTTP/2 gRPC request stream on a freshly opened connection."""
+    _send_grpc_start(sock, settings, method_path)
+    sock.sendall(_frame(_FRAME_DATA, _FLAG_END_STREAM, 1, _grpc_framed(request)))
 
 
 def grpc_unary(settings: MerlinConfig, method_path: str, request: bytes = b"") -> bytes:
-    """Perform a unary gRPC call against the Merlin RPC server."""
+    """Perform a unary gRPC call against the Merlin RPC server.
+
+    Large protobuf requests (for example an uploaded assembly/PE) must obey
+    HTTP/2 flow control: send DATA in frame-sized chunks and wait for
+    WINDOW_UPDATE frames instead of exceeding the peer's receive window.
+    """
     sock: socket.socket | None = None
     try:
         sock = _wrap_socket(settings)
-        _send_grpc_request(sock, settings, method_path, request)
-
+        _send_grpc_start(sock, settings, method_path)
+        framed = _grpc_framed(request)
+        connection_window = _DEFAULT_WINDOW
+        stream_window = _DEFAULT_WINDOW
+        peer_initial_window = _DEFAULT_WINDOW
+        max_frame_size = _DEFAULT_MAX_FRAME_SIZE
+        offset = 0
         response = bytearray()
-        while True:
-            frame_type, flags, stream_id, payload = _read_frame(sock)
+        finished = False
+
+        def apply_frame(
+            frame_type: int, flags: int, stream_id: int, payload: bytes
+        ) -> None:
+            nonlocal connection_window, stream_window, peer_initial_window
+            nonlocal max_frame_size, response, finished
             if frame_type == _FRAME_SETTINGS and not (flags & _FLAG_ACK):
                 sock.sendall(_frame(_FRAME_SETTINGS, _FLAG_ACK, 0))
+                # SETTINGS entries are (2-byte id, 4-byte value).
+                for pos in range(0, len(payload) - 5, 6):
+                    setting = int.from_bytes(payload[pos : pos + 2], "big")
+                    value = int.from_bytes(payload[pos + 2 : pos + 6], "big")
+                    if setting == 0x4:  # INITIAL_WINDOW_SIZE
+                        delta = value - peer_initial_window
+                        peer_initial_window = value
+                        stream_window += delta
+                    elif setting == 0x5 and value:
+                        max_frame_size = max(16384, min(int(value), 1 << 24))
             elif frame_type == _FRAME_PING and not (flags & _FLAG_ACK):
                 sock.sendall(_frame(_FRAME_PING, _FLAG_ACK, 0, payload))
+            elif frame_type == _FRAME_WINDOW_UPDATE:
+                if len(payload) >= 4:
+                    increment = struct.unpack(">I", payload[:4])[0] & 0x7FFFFFFF
+                    if stream_id == 0:
+                        connection_window += increment
+                    elif stream_id == 1:
+                        stream_window += increment
             elif frame_type == _FRAME_GOAWAY and not response:
                 raise CallbackError("Merlin gRPC server sent GOAWAY")
             elif frame_type == _FRAME_RST_STREAM and stream_id == 1:
@@ -467,7 +510,34 @@ def grpc_unary(settings: MerlinConfig, method_path: str, request: bytes = b"") -
             elif stream_id == 1 and frame_type == _FRAME_DATA:
                 response += payload
             if stream_id == 1 and (flags & _FLAG_END_STREAM):
+                finished = True
+
+        while offset < len(framed) and not finished:
+            while connection_window <= 0 or stream_window <= 0:
+                if finished:
+                    break
+                apply_frame(*_read_frame(sock))
+            if finished:
                 break
+            chunk = min(
+                max_frame_size,
+                len(framed) - offset,
+                connection_window,
+                stream_window,
+            )
+            if chunk <= 0:
+                continue
+            end = offset + chunk == len(framed)
+            flags = _FLAG_END_STREAM if end else 0
+            sock.sendall(
+                _frame(_FRAME_DATA, flags, 1, framed[offset : offset + chunk])
+            )
+            offset += chunk
+            connection_window -= chunk
+            stream_window -= chunk
+
+        while not finished:
+            apply_frame(*_read_frame(sock))
         return _parse_grpc_messages(bytes(response))
     except CallbackError:
         raise

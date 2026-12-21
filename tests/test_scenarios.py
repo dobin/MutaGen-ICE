@@ -468,3 +468,292 @@ def test_adaptix_execute_command_queues_and_polls_task_result(monkeypatch):
     assert result["task"]["a_task_id"] == "t1"
     assert calls[0][1].endswith("/login")
     assert any(url.endswith("/agent/command/raw") for _, url in calls)
+
+
+def test_coordinator_imports_legacy_best_commit_snapshot_once(tmp_path, monkeypatch):
+    import mutagen_ice.scenarios as ft
+
+    repo = _make_repo(tmp_path)
+    cfg = Config(
+        project_id="p",
+        repo_path=repo,
+        work_dir=tmp_path / "work",
+        oracle_command=[sys.executable, "-c", "print('oracle')"],
+        build_command=[sys.executable, "-c", "print('built')"],
+        c2_scenarios=C2ScenariosConfig(
+            command=[sys.executable, "-c", _detonate_script()],
+            timeout_s=10,
+            callback=CallbackConfig(type="fake"),
+            scenarios=[
+                C2Scenario(name="legacy", commands=["shell echo ok"], expect_contains=["ok"]),
+            ],
+        ),
+    )
+    db = Database(cfg.db_path)
+    g = GitManager(repo, cfg.worktrees_dir)
+    start = g.resolve("HEAD")
+    db.ensure_project("p", str(repo), start)
+    # Simulate an old project database: project + finished experiments, no run_snapshots.
+    exp_id = db.create_experiment("p", 1, start)
+    db.update_experiment(exp_id, state="DONE", decision="goal_achieved", decision_reason="no alerts")
+    assert db.latest_run_snapshot("p") is None
+    monkeypatch.setattr(
+        ft,
+        "create_callback",
+        lambda cb: _FakeClient([{"ok": True, "output": "ok"}]),
+    )
+
+    summary = run_scenarios(cfg, db, g)
+    assert summary["status"] == "passed"
+    assert summary["commit"] == start
+    snapshot = db.latest_run_snapshot("p")
+    assert snapshot is not None
+    assert snapshot["commit_sha"] == start
+    assert snapshot["config"]["legacy_backfill"] is True
+    assert db.project("p")["best_commit"] == start
+
+    # The converted snapshot is reused; it is not recreated on the next run.
+    snapshot_count = len(db.run_snapshots("p"))
+    summary = run_scenarios(cfg, db, g)
+    assert summary["status"] == "passed"
+    assert len(db.run_snapshots("p")) == snapshot_count
+    db.close()
+
+
+class _SilentClient(_FakeClient):
+    def __init__(self):
+        super().__init__()
+        self.snapshot_calls = 0
+
+    def wait_for_new_callback(self, before_ids, timeout_s=None):
+        import time
+
+        time.sleep(min(float(timeout_s or 0.05), 0.05))
+        return None
+
+
+def test_runner_reports_early_detonation_failure_instead_of_callback_timeout(tmp_path):
+    workdir = tmp_path / "wt"
+    workdir.mkdir()
+    script_path = tmp_path / "fail.py"
+    script_path.write_text(
+        "import json, sys\n"
+        "print(json.dumps({'status': 'error', 'error': 'Resource is already in use'}), flush=True)\n"
+        "sys.exit(1)\n",
+        encoding="utf-8",
+    )
+    cfg = C2ScenariosConfig(
+        command=[sys.executable, str(script_path)],
+        timeout_s=5,
+        callback_timeout_s=30,
+        callback=CallbackConfig(type="fake"),
+    )
+    runner = ScenarioRunner(
+        cfg, [], tmp_path / "artifacts", exe_path=None, client=_SilentClient()
+    )
+    start = __import__("time").monotonic()
+    with pytest.raises(ScenarioError, match="Resource is already in use"):
+        runner.run("deadbeef", workdir, [C2Scenario(name="x", commands=["shell x"])])
+    assert __import__("time").monotonic() - start < 5
+    raw = tmp_path / "artifacts" / "detonation.txt"
+    assert raw.is_file() and "Resource is already in use" in raw.read_text()
+
+
+def test_runner_stops_detonation_gracefully_on_callback_timeout(tmp_path):
+    workdir = tmp_path / "wt"
+    workdir.mkdir()
+    marker = workdir / "stopped"
+    script_path = tmp_path / "cleanup.py"
+    script_path.write_text(
+        "import json, pathlib, signal, sys, time\n"
+        f"marker = pathlib.Path({str(marker)!r})\n"
+        "def stop(sig, frame):\n"
+        "    marker.write_text('cleaned')\n"
+        "    print(json.dumps({'status': 'ok', 'executionStarted': True, 'detected': False, 'alerts': []}), flush=True)\n"
+        "    sys.exit(0)\n"
+        "signal.signal(signal.SIGINT, stop)\n"
+        "while True:\n"
+        "    time.sleep(0.05)\n",
+        encoding="utf-8",
+    )
+    cfg = C2ScenariosConfig(
+        command=[sys.executable, str(script_path)],
+        timeout_s=5,
+        callback_timeout_s=0.1,
+        callback=CallbackConfig(type="fake"),
+    )
+    runner = ScenarioRunner(
+        cfg, [], tmp_path / "artifacts", exe_path=None, client=_SilentClient()
+    )
+    with pytest.raises(ScenarioError, match="did not produce a new"):
+        runner.run("deadbeef", workdir, [C2Scenario(name="x", commands=["shell x"])])
+    assert marker.is_file() and marker.read_text() == "cleaned"
+    assert (tmp_path / "artifacts" / "detonation.txt").is_file()
+
+
+def test_runner_checks_expectations_against_untruncated_output(tmp_path):
+    workdir = tmp_path / "wt"
+    workdir.mkdir()
+    long_output = (
+        "Image Name  PID  Session Name\n"
+        "tasklist.exe 9999 Console 1 9,000 K\n"
+        + ("svchost.exe 1234 Services 0 1 K\n" * 1000)
+    )
+    client = _FakeClient([{"ok": True, "output": long_output}])
+    cfg = C2ScenariosConfig(
+        command=[sys.executable, "-c", _detonate_script()],
+        timeout_s=10,
+        callback=CallbackConfig(type="fake"),
+    )
+    scenario = C2Scenario(
+        name="long_output",
+        commands=["shell tasklist.exe"],
+        expect_contains=["Image Name", "tasklist.exe"],
+    )
+    runner = ScenarioRunner(
+        cfg, [], tmp_path / "artifacts", exe_path=None, client=client
+    )
+    summary = runner.run("deadbeef", workdir, [scenario])
+    assert summary["ok"] is True
+    stored = summary["scenarios"][0]["steps"][0]["output"]
+    assert "chars omitted" in stored
+    assert "Image Name" in stored
+
+
+def test_runner_fails_scenario_when_edr_alerts_detected(tmp_path):
+    workdir = tmp_path / "wt"
+    workdir.mkdir()
+    script = tmp_path / "detected.py"
+    script.write_text(
+        "import json, time\n"
+        "print(json.dumps({\n"
+        "  'status': 'ok',\n"
+        "  'executionStarted': True,\n"
+        "  'detected': True,\n"
+        "  'alerts': [{'title': 'Backdoor:Win64/Test', 'severity': 'high', 'category': 'malware'}],\n"
+        "}), flush=True)\n"
+        "time.sleep(0.1)\n",
+        encoding="utf-8",
+    )
+    client = _FakeClient([{"ok": True, "output": "Image Name  PID\ntasklist.exe 1"}])
+    cfg = C2ScenariosConfig(
+        command=[sys.executable, str(script)],
+        timeout_s=10,
+        callback=CallbackConfig(type="fake"),
+    )
+    runner = ScenarioRunner(
+        cfg, [], tmp_path / "artifacts", exe_path=None, client=client
+    )
+    scenario = C2Scenario(
+        name="local_program_execution",
+        commands=["shell tasklist.exe"],
+        expect_contains=["Image Name"],
+    )
+    summary = runner.run("deadbeef", workdir, [scenario])
+    assert summary["ok"] is False
+    assert summary["detected"] is True
+    assert summary["undetected"] is False
+    assert summary["alert_count"] == 1
+    assert summary["alerts"][0]["title"] == "Backdoor:Win64/Test"
+    assert "EDR detected" in summary["error"]
+    result = summary["scenarios"][0]
+    assert result["execution_ok"] is True
+    assert result["ok"] is False
+    assert result["execution_reason"] == "passed"
+    assert result["detected"] is True
+    assert result["undetected"] is False
+    assert "commands succeeded, but EDR detected" in result["reason"]
+    assert result["alerts"][0]["title"] == "Backdoor:Win64/Test"
+
+
+def test_runner_records_undetected_success(tmp_path):
+    workdir = tmp_path / "wt"
+    workdir.mkdir()
+    client = _FakeClient([{"ok": True, "output": "Image Name  PID\ntasklist.exe 1"}])
+    cfg = C2ScenariosConfig(
+        command=[sys.executable, "-c", _detonate_script()],
+        timeout_s=10,
+        callback=CallbackConfig(type="fake"),
+    )
+    runner = ScenarioRunner(
+        cfg, [], tmp_path / "artifacts", exe_path=None, client=client
+    )
+    summary = runner.run(
+        "deadbeef",
+        workdir,
+        [C2Scenario(name="x", commands=["shell tasklist.exe"], expect_contains=["Image Name"])],
+    )
+    assert summary["ok"] is True
+    assert summary["detected"] is False
+    assert summary["undetected"] is True
+    assert summary["alert_count"] == 0
+    assert summary["scenarios"][0]["undetected"] is True
+
+
+def test_format_experiments_markdown_includes_scenario_runs():
+    from mutagen_ice.report import format_experiments_markdown
+
+    db = Database(":memory:")
+    db.ensure_project("p", "/repo", "a" * 40)
+    sid = db.record_run_snapshot("p", "a" * 40, {})
+    run_id = db.create_scenario_run("p", sid, "a" * 40)
+    result = {
+        "name": "local_program_execution",
+        "ok": False,
+        "reason": "commands succeeded, but EDR detected the execution: detected=True, 1 alert(s): Backdoor:Win64/Test",
+        "execution_ok": True,
+        "execution_reason": "passed",
+        "detected": True,
+        "undetected": False,
+        "alerts": [{"title": "Backdoor:Win64/Test", "severity": "high"}],
+        "alert_count": 1,
+        "steps": [
+            {
+                "kind": "agent_command",
+                "command": "shell tasklist.exe",
+                "ok": True,
+                "output": "Image Name PID\ntasklist.exe 1",
+                "details": {"output": "Image Name PID\ntasklist.exe 1"},
+            }
+        ],
+        "duration_s": 5.5,
+        "callback_id": "agent-1",
+        "raw_path": "/tmp/scenario-01.json",
+    }
+    db.record_scenario_result(
+        run_id, "local_program_execution", 0, "failed", result["reason"], result, 5.5
+    )
+    summary = {
+        "scenario_run_id": run_id,
+        "snapshot_id": sid,
+        "commit": "a" * 40,
+        "status": "failed",
+        "ok": False,
+        "detected": True,
+        "undetected": False,
+        "alerts": result["alerts"],
+        "alert_count": 1,
+        "detonation": {
+            "status": "ok",
+            "executionStarted": True,
+            "detected": True,
+            "alerts": result["alerts"],
+            "alert_count": 1,
+        },
+        "scenarios": [result],
+        "error": "EDR detected the scenario execution: detected=True, 1 alert(s): Backdoor:Win64/Test",
+    }
+    db.finish_scenario_run(run_id, "failed", summary)
+    runs = db.scenario_runs("p")
+    md = format_experiments_markdown(
+        "p", db.project("p"), [], {}, scenario_runs=runs
+    )
+    assert "## C2 scenario runs" in md
+    assert f"### Scenario run {run_id} — failed" in md
+    assert "detected=True, 1 alert(s)" in md
+    assert "Backdoor:Win64/Test" in md
+    assert "#### Scenario: local_program_execution — FAIL" in md
+    assert "shell tasklist.exe" in md
+    assert "Image Name PID" not in md
+    assert "Commands executed:** True" in md
+    db.close()

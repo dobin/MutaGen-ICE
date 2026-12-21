@@ -94,9 +94,16 @@ def test_merlin_callback_registered_and_example_config_loads():
     assert check.callback.timeout_s == 60
     assert cfg.c2_scenarios is not None
     assert [s.name for s in cfg.c2_scenarios.scenarios] == [
-        "command_execution",
-        "process_injection_self",
+        "local_program_execution",
+        "remote_program_execution",
     ]
+    local, remote = cfg.c2_scenarios.scenarios
+    assert local.commands == ["shell tasklist.exe", "run tasklist.exe"]
+    assert local.expect_contains == ["Image Name", "tasklist.exe"]
+    assert remote.commands == [
+        "execute-pe /home/dobin/.wine/drive_c/windows/system32/tasklist.exe",
+    ]
+    assert remote.expect_contains == ["Image Name", "tasklist.exe"]
     assert cfg.c2_scenarios.callback.type == "merlin"
 
     module = _load_agent_compile()
@@ -105,6 +112,7 @@ def test_merlin_callback_registered_and_example_config_loads():
     assert parsed.proto == "h2c"
     assert parsed.url == "http://192.168.88.13:8443/"
     assert parsed.psk == "notmerlin"
+    assert parsed.sleep == "1s"
     assert parsed.target == "windows"
     assert parsed.out == "bin/merlinAgent-Windows-x64.exe"
 
@@ -641,3 +649,42 @@ def test_callback_base_normalizes_command_result():
         "message": "failed",
         "job_id": "J1",
     }
+
+
+def test_merlin_unary_large_request_obeys_http2_flow_control(monkeypatch):
+    module = _callback_module()
+    payload = b"A" * 200000
+    request = _pb_string(1, payload.decode("ascii"))
+    response_msg = b"hello"
+    framed_response = b"\x00" + struct.pack(">I", len(response_msg)) + response_msg
+    server_frames = (
+        module._frame(module._FRAME_SETTINGS, 0, 0)
+        + module._frame(module._FRAME_WINDOW_UPDATE, 0, 0, struct.pack(">I", 1_000_000))
+        + module._frame(module._FRAME_WINDOW_UPDATE, 0, 1, struct.pack(">I", 1_000_000))
+        + module._frame(module._FRAME_DATA, module._FLAG_END_STREAM, 1, framed_response)
+    )
+    sock = _ScriptedSocket(server_frames)
+    monkeypatch.setattr(module, "_wrap_socket", lambda settings: sock)
+    settings = module.MerlinConfig(host="127.0.0.1", port=50051, password="merlin")
+    assert module.grpc_unary(settings, module.EXECUTE_PE_ENDPOINT, request) == response_msg
+
+    # Reassemble client DATA frames and verify none exceeded the HTTP/2 frame
+    # size or the peer's initial 65535-byte connection window.
+    data = bytes(sock.sent)
+    preface_len = len(module._CLIENT_PREFACE)
+    frame_bytes = data[preface_len:]
+    pos = 0
+    body = bytearray()
+    sizes = []
+    while pos + 9 <= len(frame_bytes):
+        length = int.from_bytes(frame_bytes[pos : pos + 3], "big")
+        frame_type = frame_bytes[pos + 3]
+        stream_id = struct.unpack(">I", frame_bytes[pos + 5 : pos + 9])[0] & 0x7FFFFFFF
+        frame_payload = frame_bytes[pos + 9 : pos + 9 + length]
+        pos += 9 + length
+        if frame_type == module._FRAME_DATA and stream_id == 1:
+            sizes.append(length)
+            body.extend(frame_payload)
+    assert body == b"\x00" + struct.pack(">I", len(request)) + request
+    assert max(sizes) <= 16384
+    assert len(sizes) > 1

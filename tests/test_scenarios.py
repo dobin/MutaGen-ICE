@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from mutagen_ice.callbacks.base import CallbackIntegration
+from mutagen_ice.callbacks.base import CallbackError, CallbackIntegration
 from mutagen_ice.config import (
     CallbackConfig,
     Config,
@@ -26,7 +26,7 @@ from mutagen_ice.scenarios import (
 from mutagen_ice.gitmgr import GitManager
 from mutagen_ice.oracle import OracleResult
 from mutagen_ice.orchestrator import Orchestrator
-from plugin.adaptixc2.callback import AdaptixC2Integration
+from plugin.adaptixc2.callback import AdaptixC2Integration, build_adaptix_command
 
 
 def _git(cwd, *args):
@@ -468,6 +468,98 @@ def test_adaptix_execute_command_queues_and_polls_task_result(monkeypatch):
     assert result["task"]["a_task_id"] == "t1"
     assert calls[0][1].endswith("/login")
     assert any(url.endswith("/agent/command/raw") for _, url in calls)
+
+
+def test_adaptix_ps_run_scenario_command_and_error_task(monkeypatch):
+    assert build_adaptix_command("  ps run -o tasklist.exe  ") == "ps run -o tasklist.exe"
+    with pytest.raises(CallbackError, match="empty AdaptixC2 scenario command"):
+        build_adaptix_command("   ")
+
+    calls = []
+
+    def fake_urlopen(request, timeout=None, context=None):
+        calls.append((request.method, request.full_url, request.data))
+        url = request.full_url
+        if url.endswith("/login"):
+            return _FakeResponse({"access_token": "tok"})
+        if "/agent/task/list" in url:
+            lists = sum(1 for _, u, _ in calls if "/agent/task/list" in u)
+            if lists == 1:
+                return _FakeResponse([])
+            if lists == 2:
+                return _FakeResponse([
+                    {
+                        "a_task_id": "job1",
+                        "a_cmdline": "ps run -o tasklist.exe",
+                        "a_text": "Image Name\n...\ntasklist.exe",
+                        "a_msg_type": 7,
+                        "a_completed": True,
+                        "a_start_time": 10,
+                        "a_finish_time": 11,
+                    },
+                ])
+            if lists == 3:
+                return _FakeResponse([
+                    {
+                        "a_task_id": "job1",
+                        "a_cmdline": "ps run -o tasklist.exe",
+                        "a_text": "Image Name\n...\ntasklist.exe",
+                        "a_msg_type": 7,
+                        "a_completed": True,
+                        "a_start_time": 10,
+                        "a_finish_time": 11,
+                    },
+                ])
+            return _FakeResponse([
+                {
+                    "a_task_id": "job1",
+                    "a_cmdline": "ps run -o tasklist.exe",
+                    "a_text": "Image Name\n...\ntasklist.exe",
+                    "a_msg_type": 7,
+                    "a_completed": True,
+                    "a_start_time": 10,
+                    "a_finish_time": 11,
+                },
+                {
+                    "a_task_id": "bad1",
+                    "a_cmdline": "ps run -o missing.exe",
+                    "a_text": "start failed",
+                    "a_message": "The system cannot find the file",
+                    "a_msg_type": 6,
+                    "a_completed": True,
+                    "a_start_time": 20,
+                    "a_finish_time": 21,
+                },
+            ])
+        if url.endswith("/agent/command/raw"):
+            payload = json.loads(request.data.decode())
+            assert payload["id"] == "beef"
+            assert payload["cmdline"] in {
+                "ps run -o tasklist.exe",
+                "ps run -o missing.exe",
+            }
+            return _FakeResponse({"ok": True, "message": ""})
+        raise AssertionError(url)
+
+    monkeypatch.setattr("plugin.adaptixc2.callback.urllib.request.urlopen", fake_urlopen)
+    client = AdaptixC2Integration.from_config(CallbackConfig(
+        type="adaptixc2",
+        timeout_s=1,
+        poll_interval_s=0.01,
+        options={"endpoint": "https://127.0.0.1:4321/endpoint"},
+    ))
+
+    result = client.execute_command("beef", "ps run -o tasklist.exe", timeout_s=1)
+    assert result["ok"] is True
+    assert result["stdout"] == "Image Name\n...\ntasklist.exe"
+    assert result["task_id"] == "job1"
+    assert result["cmdline"] == "ps run -o tasklist.exe"
+
+    failed = client.execute_command("beef", "ps run -o missing.exe", timeout_s=1)
+    assert failed["ok"] is False
+    assert failed["stdout"] == ""
+    assert failed["stderr"] == "The system cannot find the file"
+    assert failed["message"] == "The system cannot find the file"
 
 
 def test_coordinator_imports_legacy_best_commit_snapshot_once(tmp_path, monkeypatch):

@@ -4,6 +4,8 @@ import importlib.util
 import sys
 from pathlib import Path
 
+from mutagen_ice.config import load_config
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 PLUGIN_DIR = REPO_ROOT / "plugin" / "adaptixc2"
 
@@ -17,6 +19,18 @@ def _load_agent_compile():
     sys.modules[name] = module
     spec.loader.exec_module(module)
     return module
+
+
+def test_example_config_loads_with_local_program_execution_scenario():
+    cfg = load_config(PLUGIN_DIR / "config.json")
+    assert cfg.project_id == "adaptixc2_verify"
+    assert cfg.c2_scenarios is not None
+    assert cfg.c2_scenarios.callback.type == "adaptixc2"
+    assert [s.name for s in cfg.c2_scenarios.scenarios] == ["local_program_execution"]
+    local = cfg.c2_scenarios.scenarios[0]
+    assert local.commands == ["ps run -o tasklist.exe"]
+    assert local.expect_contains == ["Image Name", "tasklist.exe"]
+    assert local.timeout_s == 30
 
 
 def test_parse_server_profile_reads_teamserver_fields(tmp_path):

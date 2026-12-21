@@ -31,3 +31,26 @@ uv pip install --python .venv/bin/python -r plugin/adaptixc2/requirements.txt
 ```
 
 The callback plugin (`callback.py`) uses only the Python standard library.
+
+## Scenarios
+
+Configured in `plugin/adaptixc2/config.json` under `c2_scenarios`. Scenario
+`commands` are AdaptixC2 agent command lines sent via `/agent/command/raw`
+(see `interfacing.md`); the callback plugin polls `/agent/task/list` for the
+completed task and returns its output for `expect_contains`/`expect_regex`.
+
+| Scenario command | Notes |
+| --- | --- |
+| `ps run [-o] [-i] [-s] <program> [args...]` | Starts a program via the AdaptixC2 `ps run` command. `-o` captures stdout/stderr so output is returned to the scenario. |
+| `ps list` | Lists processes. |
+| `ps kill <pid>` | Terminates a process. |
+
+### Local program execution (`local_program_execution`)
+
+1. `ps run -o tasklist.exe` — executes `tasklist.exe` through the AdaptixC2
+   agent and captures its output.
+
+Expectation: command output contains `Image Name` and `tasklist.exe`, and
+DetonatorAgent reports no EDR alerts during the full scenario runtime. Command
+success is only a precondition; alerts emitted during or shortly after
+execution fail the scenario.

@@ -11,7 +11,7 @@ The Merlin callback plugin translates scenario `commands` using Merlin CLI synta
 | `shell <command...>` | `CMD` | Runs through the agent's default shell (`%COMSPEC% /c` on Windows). |
 | `run <program> [args...]` | `CMD` | Direct process execution via the agent, no shell. `exec` is an alias. |
 | `execute-shellcode self <shellcode>` | `ExecuteShellcode` | Allocates and executes shellcode in the agent process (`<shellcode>` may be a file path, hex like `0x90,0x90`, or base64). |
-| `execute-shellcode remote <pid> <shellcode>` | `ExecuteShellcode` | `CreateRemoteThreadEx` injection into `<pid>`. Methods `RtlCreateUserThread` and `UserAPC` are also supported. |
+| `execute-shellcode remote <pid\|process-name> <shellcode>` | `ExecuteShellcode` (and `PS` for process names) | `CreateRemoteThreadEx` injection into the target. Process names are resolved to a PID with the agent's `ps` command (`PS` RPC), preferring an x64 match. Methods `RtlCreateUserThread` and `UserAPC` are also supported. |
 | `execute-assembly <file> [args] [spawnto] [spawnto args]` | `ExecuteAssembly` | Uploads a local .NET assembly, converts to shellcode, and executes/injects it via the spawn-to process. |
 | `execute-pe <file> [args] [spawnto] [spawnto args]` | `ExecutePE` | Same as `execute-assembly` for a PE file. |
 
@@ -42,6 +42,18 @@ fail the scenario.
 
 Expectation: command output contains `hello world from mingw`, and
 DetonatorAgent reports no EDR alerts during the full scenario runtime. Command
+success is only a precondition; alerts emitted during or shortly after execution
+fail the scenario.
+
+## Shellcode injection (`shellcode_injection`)
+
+1. `execute-shellcode remote StartMenuExperienceHost.exe data/shellcodes/print_message.bin` —
+   resolves the PID of `StartMenuExperienceHost.exe` through the agent's `ps`
+   command (`PS` RPC), then injects the x64 `print_message` shellcode into that
+   process with `CreateRemoteThreadEx` (`ExecuteShellcode` RPC, `remote` method).
+
+Expectation: command output contains `Shellcode remote method successfully executed`,
+and DetonatorAgent reports no EDR alerts during the full scenario runtime. Command
 success is only a precondition; alerts emitted during or shortly after execution
 fail the scenario.
 

@@ -99,3 +99,22 @@ and connects with ALPN `h2`, skipping certificate verification unless
 `verify_tls` is enabled. The server-side `Listen` stream is read with a
 `quiet_timeout_s` idle cutoff after the first message or an overall `timeout_s`
 deadline.
+
+## Process lookup and shellcode injection
+
+`execute-shellcode remote <pid|process-name> <shellcode>` sends an `AgentCMD`
+request to `rpc.Merlin/ExecuteShellcode` with arguments
+`[<base64 shellcode>, "remote", <pid>]` (or `"rtlcreateuserthread"` /
+`"userapc"`). When the target is a process name instead of a numeric PID, the
+plugin first calls `rpc.Merlin/PS` with an `rpc.ID` request containing the agent
+GUID. The agent's `ps` job returns a tab-separated table:
+
+```text
+PID	PPID	ARCH	OWNER	EXE
+6164	5460	x64	LAB\user	StartMenuExperienceHost.exe
+```
+
+The plugin picks the exact process name (case-insensitive), preferring an x64
+entry, and uses its PID for the `ExecuteShellcode` request. The agent reports
+success as the job stdout `Shellcode remote method successfully executed`; a
+non-empty agent stderr is returned as a failed job.

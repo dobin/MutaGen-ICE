@@ -55,6 +55,7 @@ CMD_ENDPOINT = "/rpc.Merlin/CMD"
 EXECUTE_SHELLCODE_ENDPOINT = "/rpc.Merlin/ExecuteShellcode"
 EXECUTE_ASSEMBLY_ENDPOINT = "/rpc.Merlin/ExecuteAssembly"
 EXECUTE_PE_ENDPOINT = "/rpc.Merlin/ExecutePE"
+PS_ENDPOINT = "/rpc.Merlin/PS"
 GET_ALL_JOBS_ENDPOINT = "/rpc.Merlin/GetAllJobs"
 DEFAULT_SPAWNTO = r"C:\Windows\System32\dllhost.exe"
 
@@ -213,6 +214,7 @@ _METHOD_TYPES: dict[str, tuple[type, type]] = {
     EXECUTE_SHELLCODE_ENDPOINT: (rpc_pb2.AgentCMD, rpc_pb2.Message),
     EXECUTE_ASSEMBLY_ENDPOINT: (rpc_pb2.AgentCMD, rpc_pb2.Message),
     EXECUTE_PE_ENDPOINT: (rpc_pb2.AgentCMD, rpc_pb2.Message),
+    PS_ENDPOINT: (rpc_pb2.ID, rpc_pb2.Message),
     GET_ALL_JOBS_ENDPOINT: (empty_pb2.Empty, rpc_pb2.Jobs),
 }
 
@@ -431,7 +433,7 @@ def build_merlin_command(command: str) -> tuple[str, list[str], dict]:
 
     Supported scenario verbs mirror ``merlin-cli``:
     ``shell <command>``, ``run|exec <program> [args]``,
-    ``execute-shellcode <method> [pid] <shellcode|file>``,
+    ``execute-shellcode <method> [pid|process-name] <shellcode|file>``,
     ``execute-assembly <file> [args] [spawnto] [spawnto args]`` and
     ``execute-pe <file> [args] [spawnto] [spawnto args]``.
     """
@@ -464,21 +466,30 @@ def build_merlin_command(command: str) -> tuple[str, list[str], dict]:
                 raise CallbackError(
                     f"Merlin execute-shellcode {method} requires PID and shellcode"
                 )
-            try:
-                pid = int(rest[1], 10)
-            except ValueError as exc:
+            target = rest[1].strip()
+            if not target:
                 raise CallbackError(
-                    f"Merlin execute-shellcode {method} PID is not an integer: {rest[1]!r}"
-                ) from exc
-            if pid <= 0:
+                    f"Merlin execute-shellcode {method} requires a target PID or process name"
+                )
+            try:
+                pid = int(target, 10)
+            except ValueError:
+                pid = None
+            if pid is not None and pid <= 0:
                 raise CallbackError(
                     f"Merlin execute-shellcode {method} PID must be positive: {pid}"
                 )
             encoded = _encode_shellcode_arg(" ".join(rest[2:]))
+            if pid is not None:
+                return (
+                    EXECUTE_SHELLCODE_ENDPOINT,
+                    [encoded, method, str(pid)],
+                    {"verb": verb, "method": method, "pid": pid, "target": target},
+                )
             return (
                 EXECUTE_SHELLCODE_ENDPOINT,
-                [encoded, method, str(pid)],
-                {"verb": verb, "method": method, "pid": pid},
+                [encoded, method, target],
+                {"verb": verb, "method": method, "target": target},
             )
         raise CallbackError(
             f"unsupported Merlin execute-shellcode method {rest[0]!r}; "
@@ -508,6 +519,35 @@ def build_merlin_command(command: str) -> tuple[str, list[str], dict]:
 def _parse_job_id(message: str) -> str:
     match = re.search(r"Created job\s+(\S+)", str(message))
     return match.group(1) if match else ""
+
+
+def parse_ps_output(text: str) -> list[dict[str, Any]]:
+    """Parse the Merlin agent's ``ps`` output into process records.
+
+    The agent emits a tab-separated table:
+    ``PID\tPPID\tARCH\tOWNER\tEXE``.
+    """
+    entries: list[dict[str, Any]] = []
+    for line in str(text).splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.upper().startswith("PID\t"):
+            continue
+        parts = line.strip().split("\t", 4)
+        if len(parts) < 5:
+            continue
+        try:
+            pid = int(parts[0].strip(), 10)
+            ppid = int(parts[1].strip(), 10)
+        except ValueError:
+            continue
+        entries.append({
+            "pid": pid,
+            "ppid": ppid,
+            "arch": parts[2].strip(),
+            "owner": parts[3].strip(),
+            "exe": parts[4].strip(),
+        })
+    return entries
 
 
 def _extract_job_output(messages: list[dict], job_id: str) -> tuple[str, str]:
@@ -685,6 +725,76 @@ class MerlinIntegration(CallbackIntegration):
                 )
             time.sleep(min(max(self.poll_interval_s, 0.05), remaining))
 
+    def _listen_job_messages(
+        self,
+        client_id: str,
+        job_id: str,
+        command: str,
+        timeout_s: float,
+    ) -> tuple[dict, list[dict], str, str]:
+        job = self._wait_for_job(job_id, command, timeout_s)
+        raw_messages = grpc_listen_messages(
+            self.settings,
+            client_id,
+            quiet_timeout_s=min(max(self.poll_interval_s, 0.1), 0.5),
+            timeout_s=min(max(timeout_s, 1.0), 5.0),
+        )
+        messages: list[dict] = []
+        for raw_message in raw_messages:
+            try:
+                messages.append(decode_pb_message(raw_message))
+            except ProtoError as exc:
+                raise CallbackError(
+                    f"Merlin Listen returned invalid protobuf: {exc}"
+                ) from exc
+        stdout, stderr = _extract_job_output(messages, job_id)
+        return job, messages, stdout, stderr
+
+    def _resolve_process_pid(
+        self,
+        callback_id: str,
+        process_name: str,
+        timeout_s: float,
+    ) -> int:
+        client_id = self._client_id or self._register_client()
+        command = f"ps {process_name}"
+        request = encode_pb_id(callback_id)
+        try:
+            response = decode_pb_message(grpc_unary(self.settings, PS_ENDPOINT, request))
+        except ProtoError as exc:
+            raise CallbackError(f"Merlin {PS_ENDPOINT} returned invalid protobuf: {exc}") from exc
+        if response.get("error"):
+            raise CallbackError(
+                f"Merlin {PS_ENDPOINT} failed: {response.get('message') or 'unknown error'}"
+            )
+        job_id = _parse_job_id(response.get("message", ""))
+        if not job_id:
+            raise CallbackError(
+                f"Merlin {PS_ENDPOINT} response did not contain a job ID: "
+                f"{response.get('message')!r}"
+            )
+        _job, _messages, stdout, stderr = self._listen_job_messages(
+            client_id, job_id, command, timeout_s
+        )
+        if stderr:
+            raise CallbackError(
+                f"Merlin could not list processes to resolve {process_name!r}: {stderr}"
+            )
+        entries = parse_ps_output(stdout)
+        target = process_name.strip().lower()
+        exact = [
+            entry for entry in entries
+            if str(entry.get("exe", "")).strip().lower() == target
+        ]
+        if not exact:
+            raise CallbackError(f"Merlin process {process_name!r} not found")
+        x64 = [
+            entry for entry in exact
+            if str(entry.get("arch", "")).strip().lower() == "x64"
+        ]
+        candidates = x64 or exact
+        return int(candidates[0]["pid"])
+
     def execute_command(
         self,
         callback_id: str,
@@ -697,11 +807,24 @@ class MerlinIntegration(CallbackIntegration):
         Commands use Merlin CLI syntax. ``shell``/``run`` go through the CMD RPC;
         ``execute-shellcode`` maps to ExecuteShellcode for process injection
         (self/remote/RtlCreateUserThread/UserAPC); ``execute-assembly``/``execute-pe``
-        map to their dedicated RPCs. Output is collected from the gRPC Listen
-        stream for the temporary RPC client registered for this integration.
+        map to their dedicated RPCs. Process-name injection targets are resolved
+        to a PID through the PS RPC before injection. Output is collected from
+        the gRPC Listen stream for the temporary RPC client registered for this
+        integration.
         """
         endpoint, arguments, details = build_merlin_command(command)
+        wait = self.timeout_s if timeout_s is None else float(timeout_s)
         client_id = self._client_id or self._register_client()
+        if (
+            endpoint == EXECUTE_SHELLCODE_ENDPOINT
+            and details.get("method") != "self"
+            and details.get("pid") is None
+        ):
+            target = str(details.get("target") or "")
+            pid = self._resolve_process_pid(callback_id, target, wait)
+            arguments = list(arguments)
+            arguments[2] = str(pid)
+            details = {**details, "pid": pid}
         request = encode_agent_cmd(callback_id, arguments)
         try:
             response = decode_pb_message(grpc_unary(self.settings, endpoint, request))
@@ -728,23 +851,9 @@ class MerlinIntegration(CallbackIntegration):
                 True, command, output="", dispatched=True, **base_details
             )
 
-        wait = self.timeout_s if timeout_s is None else float(timeout_s)
-        job = self._wait_for_job(job_id, command, wait)
-        raw_messages = grpc_listen_messages(
-            self.settings,
-            client_id,
-            quiet_timeout_s=min(max(self.poll_interval_s, 0.1), 0.5),
-            timeout_s=min(max(wait, 1.0), 5.0),
+        job, messages, stdout, stderr = self._listen_job_messages(
+            client_id, job_id, command, wait
         )
-        messages: list[dict] = []
-        for raw_message in raw_messages:
-            try:
-                messages.append(decode_pb_message(raw_message))
-            except ProtoError as exc:
-                raise CallbackError(
-                    f"Merlin Listen returned invalid protobuf: {exc}"
-                ) from exc
-        stdout, stderr = _extract_job_output(messages, job_id)
         ok = not stderr
         return self.command_result(
             ok,

@@ -172,9 +172,15 @@ The Merlin callback integration supports Merlin scenarios using Merlin CLI synta
       "description": "Upload the mingw hello-world PE and execute it via the spawn-to process with execute-pe",
       "commands": ["execute-pe /home/dobin/repos/Mutagen-ICE/tests/testdata/hello.exe"],
       "expect_contains": ["hello world from mingw"]
+    },
+    {
+      "name": "shellcode_injection",
+      "description": "Inject the print_message shellcode into StartMenuExperienceHost.exe through the Merlin agent",
+      "commands": ["execute-shellcode remote StartMenuExperienceHost.exe /home/dobin/repos/Mutagen-ICE/data/shellcodes/print_message.bin"],
+      "expect_contains": ["Shellcode remote method successfully executed"]
     }
   ]
 }
 ```
 
-Supported commands are `shell`, `run`/`exec`, `execute-shellcode` (`self`, `remote`, `RtlCreateUserThread`, `UserAPC`), `execute-assembly`, and `execute-pe`. Shellcode may be supplied as a file path, hex (`0x90,0x90` or `\x90\x91`), or base64. Job stdout/stderr is collected from the Merlin `Listen` stream after `GetAllJobs` reports the job complete.
+Supported commands are `shell`, `run`/`exec`, `execute-shellcode` (`self`, `remote`, `RtlCreateUserThread`, `UserAPC`), `execute-assembly`, and `execute-pe`. For remote shellcode methods the target may be a numeric PID or a process name; process names are resolved with the agent's `ps` command (`PS` RPC) before injection. Shellcode may be supplied as a file path, hex (`0x90,0x90` or `\x90\x91`), or base64. Job stdout/stderr is collected from the Merlin `Listen` stream after `GetAllJobs` reports the job complete.

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
 import importlib.util
 import json
@@ -182,14 +183,22 @@ def test_merlin_callback_registered_and_example_config_loads():
     assert [s.name for s in cfg.c2_scenarios.scenarios] == [
         "local_program_execution",
         "remote_program_execution",
+        "shellcode_injection",
     ]
-    local, remote = cfg.c2_scenarios.scenarios
+    local, remote, inject = cfg.c2_scenarios.scenarios
     assert local.commands == ["shell tasklist.exe", "run tasklist.exe"]
     assert local.expect_contains == ["Image Name", "tasklist.exe"]
     assert remote.commands == [
         "execute-pe /home/dobin/repos/Mutagen-ICE/tests/testdata/hello.exe",
     ]
     assert remote.expect_contains == ["hello world from mingw"]
+    assert inject.commands == [
+        "execute-shellcode remote StartMenuExperienceHost.exe "
+        "/home/dobin/repos/Mutagen-ICE/data/shellcodes/print_message.bin",
+    ]
+    assert inject.expect_contains == ["Shellcode remote method successfully executed"]
+    assert inject.timeout_s == 30
+    assert (REPO_ROOT / "data" / "shellcodes" / "print_message.bin").is_file()
     assert cfg.c2_scenarios.callback.type == "merlin"
 
     testdata = REPO_ROOT / "tests" / "testdata"
@@ -504,6 +513,15 @@ def test_merlin_build_command_maps_execution_and_injection(tmp_path):
     assert args == [expected_shellcode, "remote", "4321"]
     assert details["method"] == "remote" and details["pid"] == 4321
 
+    endpoint, args, details = module.build_merlin_command(
+        "execute-shellcode remote StartMenuExperienceHost.exe 0x90,0x90"
+    )
+    assert endpoint == module.EXECUTE_SHELLCODE_ENDPOINT
+    assert args == [expected_shellcode, "remote", "StartMenuExperienceHost.exe"]
+    assert details["method"] == "remote"
+    assert details["target"] == "StartMenuExperienceHost.exe"
+    assert "pid" not in details
+
     endpoint, args, _ = module.build_merlin_command(
         "execute-shellcode RtlCreateUserThread 777 \\x90\\x91"
     )
@@ -542,8 +560,8 @@ def test_merlin_build_command_maps_execution_and_injection(tmp_path):
         module.build_merlin_command("inject 1234")
     with pytest.raises(CallbackError, match="unsupported Merlin execute-shellcode method"):
         module.build_merlin_command("execute-shellcode userthread 1 9090")
-    with pytest.raises(CallbackError, match="PID is not an integer"):
-        module.build_merlin_command("execute-shellcode remote abc 9090")
+    with pytest.raises(CallbackError, match="PID must be positive"):
+        module.build_merlin_command("execute-shellcode remote 0 9090")
     with pytest.raises(CallbackError, match="requires PID and shellcode"):
         module.build_merlin_command("execute-shellcode remote 123")
     with pytest.raises(CallbackError, match="file not found"):
@@ -653,6 +671,151 @@ def test_merlin_execute_command_maps_shellcode_injection_and_stderr(monkeypatch)
     method, decoded = seen[1]
     assert method == module.EXECUTE_SHELLCODE_ENDPOINT
     assert decoded == ("agent-2", ["kJA=", "remote", "4321"])
+
+
+def test_merlin_execute_command_resolves_process_name_and_injects(monkeypatch):
+    module = _callback_module()
+    seen = []
+    listen_calls = []
+
+    def fake_unary(settings, method_path, request=b""):
+        if method_path == module.REGISTER_ENDPOINT:
+            seen.append((method_path, None))
+            return _pb_string(1, "rpc-client-ps")
+        if method_path == module.PS_ENDPOINT:
+            seen.append((method_path, module.decode_pb_id(request)))
+            return _rpc_message(2, "Created job PsJob for agent agent-ps at time")
+        if method_path == module.EXECUTE_SHELLCODE_ENDPOINT:
+            seen.append((method_path, module.decode_agent_cmd(request)))
+            return _rpc_message(2, "Created job InjectJob for agent agent-ps at time")
+        if method_path == module.GET_ALL_JOBS_ENDPOINT:
+            jobs = [
+                _rpc_job("PsJob", "agent-ps", "ps"),
+                _rpc_job("InjectJob", "agent-ps", "shellcode"),
+            ]
+            return _rpc_jobs(*jobs)
+        raise AssertionError(method_path)
+
+    def fake_listen(settings, client_id, quiet_timeout_s=0.25, timeout_s=2.0):
+        listen_calls.append(client_id)
+        if len(listen_calls) == 1:
+            return [
+                _rpc_message(2, "Results of job PsJob for agent agent-ps at time"),
+                _rpc_message(
+                    5,
+                    "\nPID\tPPID\tARCH\tOWNER\tEXE\n"
+                    "999\t1\tx86\tLAB\\user\tStartMenuExperienceHost.exe\n"
+                    "6164\t5460\tx64\tLAB\\user\tStartMenuExperienceHost.exe\n"
+                    "700\t1\tx64\tLAB\\user\tnotepad.exe\n",
+                ),
+            ]
+        return [
+            _rpc_message(2, "Results of job InjectJob for agent agent-ps at time"),
+            _rpc_message(5, "Shellcode remote method successfully executed"),
+        ]
+
+    monkeypatch.setattr(module, "grpc_unary", fake_unary)
+    monkeypatch.setattr(module, "grpc_listen_messages", fake_listen)
+    client = create_callback(
+        CallbackConfig(
+            type="merlin",
+            timeout_s=2,
+            poll_interval_s=0.05,
+            options={"host": "127.0.0.1", "port": 50051, "password": "merlin"},
+        )
+    )
+    shellcode_path = REPO_ROOT / "data" / "shellcodes" / "print_message.bin"
+    result = client.execute_command(
+        "agent-ps",
+        f"execute-shellcode remote StartMenuExperienceHost.exe {shellcode_path}",
+        timeout_s=1,
+    )
+    assert result["ok"] is True
+    assert result["output"] == "Shellcode remote method successfully executed"
+    assert result["endpoint"] == module.EXECUTE_SHELLCODE_ENDPOINT
+    assert result["method"] == "remote"
+    assert result["target"] == "StartMenuExperienceHost.exe"
+    assert result["pid"] == 6164
+    assert result["rpc_arguments"] == [
+        base64.b64encode(shellcode_path.read_bytes()).decode("ascii"),
+        "remote",
+        "6164",
+    ]
+    assert listen_calls == ["rpc-client-ps", "rpc-client-ps"]
+    assert seen[1] == (module.PS_ENDPOINT, "agent-ps")
+    method, decoded = seen[2]
+    assert method == module.EXECUTE_SHELLCODE_ENDPOINT
+    assert decoded == (
+        "agent-ps",
+        [
+            base64.b64encode(shellcode_path.read_bytes()).decode("ascii"),
+            "remote",
+            "6164",
+        ],
+    )
+
+
+def test_merlin_execute_command_process_name_not_found(monkeypatch):
+    module = _callback_module()
+
+    def fake_unary(settings, method_path, request=b""):
+        if method_path == module.REGISTER_ENDPOINT:
+            return _pb_string(1, "rpc-client-missing")
+        if method_path == module.PS_ENDPOINT:
+            return _rpc_message(2, "Created job PsJob for agent agent-missing at time")
+        if method_path == module.GET_ALL_JOBS_ENDPOINT:
+            return _rpc_jobs(_rpc_job("PsJob", "agent-missing", "ps"))
+        raise AssertionError(method_path)
+
+    monkeypatch.setattr(module, "grpc_unary", fake_unary)
+    monkeypatch.setattr(
+        module,
+        "grpc_listen_messages",
+        lambda settings, client_id, **kwargs: [
+            _rpc_message(2, "Results of job PsJob for agent agent-missing at time"),
+            _rpc_message(5, "PID\tPPID\tARCH\tOWNER\tEXE\n1\t0\tx64\tSYSTEM\tnotepad.exe\n"),
+        ],
+    )
+    client = create_callback(
+        CallbackConfig(
+            type="merlin",
+            timeout_s=2,
+            poll_interval_s=0.05,
+            options={"host": "127.0.0.1", "port": 50051, "password": "merlin"},
+        )
+    )
+    with pytest.raises(CallbackError, match="not found"):
+        client.execute_command(
+            "agent-missing",
+            "execute-shellcode remote StartMenuExperienceHost.exe 0x90",
+            timeout_s=1,
+        )
+
+
+def test_merlin_parse_ps_output():
+    module = _callback_module()
+    entries = module.parse_ps_output(
+        "\nPID\tPPID\tARCH\tOWNER\tEXE\n"
+        "6164\t5460\tx64\tLAB\\user\tStartMenuExperienceHost.exe\n"
+        "700\t1\tx86\tLAB\\user\tnotepad.exe\n"
+        "not-a-row\n"
+    )
+    assert entries == [
+        {
+            "pid": 6164,
+            "ppid": 5460,
+            "arch": "x64",
+            "owner": "LAB\\user",
+            "exe": "StartMenuExperienceHost.exe",
+        },
+        {
+            "pid": 700,
+            "ppid": 1,
+            "arch": "x86",
+            "owner": "LAB\\user",
+            "exe": "notepad.exe",
+        },
+    ]
 
 
 def test_merlin_execute_command_no_wait_and_rpc_error(monkeypatch):

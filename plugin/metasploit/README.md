@@ -9,7 +9,7 @@ Metasploit Framework integration plugin for MutaGen-ICE, targeting a
 | File | Purpose |
 | --- | --- |
 | `agent_compile.py` | Regenerates a payload by running the candidate worktree's own `msfvenom` (with that tree's `.ruby-version` Ruby and `BUNDLE_GEMFILE`). |
-| `callback.py` | `metasploit` callback plugin: authenticates to the running msfconsole's `msgrpc` plugin over HTTP MessagePack RPC and polls `session.list` for `functionality_check`. |
+| `callback.py` | `metasploit` callback plugin: authenticates to the running msfconsole's `msgrpc` plugin over HTTP MessagePack RPC, polls `session.list` for `functionality_check`, and drives Meterpreter commands through `session.meterpreter_run_single` / `session.interactive_read` for `c2_scenarios`. |
 | `requirements.txt` | Third-party Python dependency for `callback.py` (`msgpack`). |
 | `config.json` | Example MutaGen-ICE project config for `~/repos/metasploit-framework`, `windows/x64/meterpreter_reverse_http` (stageless) on `192.168.88.13:8888`, and `msgrpc` on `127.0.0.1:55552`. |
 | `config_staged.json` | Same example using the staged payload `windows/x64/meterpreter/reverse_http` in a separate `.mutagen/metasploit_staged/` work tree. |
@@ -152,6 +152,49 @@ safe session summary fields (`type`, `tunnel_local`, `tunnel_peer`,
 `via_exploit`, `via_payload`, `desc`, `info`, `workspace`, `session_host`,
 `session_port`, `target_host`, `username`, `uuid`, `exploit_uuid`, `routes`,
 `arch`, `platform`). No credentials/keys are included.
+
+## Scenarios
+
+Configured in `plugin/metasploit/config.json` (and `config_staged.json`) under
+`c2_scenarios`. Scenario `commands` use Meterpreter console syntax and are sent
+with `session.meterpreter_run_single`; output is collected from
+`session.interactive_read` (the session's output buffer). A `shell` command
+spawns a Meterpreter shell channel, writes the command plus a unique completion
+marker via `session.interactive_write`, and returns the captured stdout.
+
+| Scenario command | Notes |
+| --- | --- |
+| `execute -f <file> [options]` | Runs Meterpreter's `execute` command (`-f file`, `-a "$args"`, `-H` hidden, `-c` channelized, `-m` execute from memory with `-d <dummy>`). Returns `Process <pid> created.` output. With `-m`, `<file>` is a local file on the Metasploit host which Meterpreter uploads and runs in memory. |
+| `shell <command...>` | Opens a Meterpreter `shell` channel and runs `<command>` in it, returning the shell output. |
+| `migrate <pid\|process-name> [options]` | Migrates Meterpreter to the target process with `migrate <pid>`. Process names (or `-N <name>`) are resolved through Meterpreter's `ps` command, preferring an x64 process. Supports `-P <pid>`, `-t <seconds>` and Linux-only `-p <dir>`. |
+
+### Local program execution (`local_program_execution`)
+
+1. `execute -f tasklist.exe` — starts `tasklist.exe` directly through
+   Meterpreter (`Process <pid> created.`).
+
+Expectation: command output contains `Process` and `created.`, and
+DetonatorAgent reports no EDR alerts during the full scenario runtime. Command
+success is only a precondition; alerts emitted during or shortly after
+execution fail the scenario.
+
+### Shell (`shell`)
+
+1. `shell tasklist.exe` — runs `tasklist.exe` through a Meterpreter shell channel
+   and captures its output.
+
+Expectation: command output contains `Image Name` and `tasklist.exe`, and
+DetonatorAgent reports no EDR alerts during the full scenario runtime.
+
+### Migrate (`migrate`)
+
+1. `migrate StartMenuExperienceHost.exe` — resolves the PID of
+   `StartMenuExperienceHost.exe` through Meterpreter `ps` (preferring the x64
+   process) and runs `migrate <pid>`.
+
+Expectation: command output contains `Migration completed successfully`, and
+DetonatorAgent reports no EDR alerts during the full scenario runtime. The
+Meterpreter session ID continues after migration.
 
 ## Example config
 

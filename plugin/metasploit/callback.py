@@ -15,7 +15,11 @@ from __future__ import annotations
 
 import http.client
 import os
+import re
+import secrets
+import shlex
 import ssl
+import time
 from dataclasses import dataclass
 from typing import Any, TYPE_CHECKING
 
@@ -89,6 +93,163 @@ def _decode_ruby_strings(value: Any) -> Any:
             for key, item in value.items()
         }
     return value
+
+
+def _split_command_line(command: str) -> list[str]:
+    """Split a scenario command while preserving Windows backslashes."""
+    lexer = shlex.shlex(str(command), posix=True)
+    lexer.whitespace_split = True
+    lexer.commenters = ""
+    lexer.escape = ""  # keep Windows path separators intact
+    try:
+        return list(lexer)
+    except ValueError as exc:
+        raise CallbackError(
+            f"unterminated quote in Metasploit command: {command!r}"
+        ) from exc
+
+
+def _positive_pid(value: str, label: str = "PID") -> int:
+    text = str(value).strip()
+    if not text.isdigit():
+        raise CallbackError(f"Metasploit migrate {label} must be a positive integer: {value!r}")
+    pid = int(text, 10)
+    if pid <= 0:
+        raise CallbackError(f"Metasploit migrate {label} must be positive: {pid}")
+    return pid
+
+
+def parse_metasploit_command(command_line: str) -> dict[str, Any]:
+    """Parse a Meterpreter scenario command line.
+
+    Supported verbs are ``execute -f <file> [options]``,
+    ``shell <command...>`` and ``migrate <pid|process-name> [options]``
+    (also ``-P <pid>`` / ``-N <name>`` / ``-t <seconds>`` / ``-p <dir>``).
+    """
+    line = str(command_line).strip()
+    if not line:
+        raise CallbackError("empty Metasploit scenario command")
+    parts = line.split(None, 1)
+    verb_raw = parts[0]
+    verb = verb_raw.lower()
+    rest = parts[1].strip() if len(parts) > 1 else ""
+
+    if verb == "execute":
+        if not rest:
+            raise CallbackError(
+                "Metasploit 'execute' requires options (usage: execute -f <file> [options])"
+            )
+        tokens = _split_command_line(line)
+        if "-f" not in tokens[1:]:
+            raise CallbackError("Metasploit 'execute' requires -f <file>")
+        return {"verb": "execute", "line": line}
+
+    if verb == "shell":
+        if not rest:
+            raise CallbackError("Metasploit 'shell' requires a command argument")
+        return {"verb": "shell", "line": line, "command": rest}
+
+    if verb == "migrate":
+        tokens = _split_command_line(rest)
+        if not tokens:
+            raise CallbackError("Metasploit 'migrate' requires a target PID or process name")
+        pid: int | None = None
+        name: str | None = None
+        timeout: int | None = None
+        writable_dir: str | None = None
+        positional: str | None = None
+        index = 0
+        while index < len(tokens):
+            token = tokens[index]
+            if token in ("-P", "--pid", "-N", "--name", "-t", "--timeout", "-p"):
+                if index + 1 >= len(tokens):
+                    raise CallbackError(f"Metasploit migrate option {token} requires a value")
+                value = tokens[index + 1]
+                if token in ("-P", "--pid"):
+                    pid = _positive_pid(value)
+                elif token in ("-N", "--name"):
+                    name = value.strip()
+                    if not name:
+                        raise CallbackError("Metasploit migrate requires a process name")
+                elif token in ("-t", "--timeout"):
+                    try:
+                        timeout = int(value, 10)
+                    except ValueError as exc:
+                        raise CallbackError(
+                            f"Metasploit migrate timeout must be an integer: {value!r}"
+                        ) from exc
+                    if timeout <= 0:
+                        raise CallbackError("Metasploit migrate timeout must be positive")
+                else:
+                    writable_dir = value
+                index += 2
+                continue
+            if token in ("-h", "--help"):
+                raise CallbackError("Metasploit migrate help is not a scenario command")
+            if token.startswith("-"):
+                raise CallbackError(f"unsupported Metasploit migrate option {token!r}")
+            if positional is not None:
+                raise CallbackError(
+                    f"unexpected extra Metasploit migrate argument {token!r}"
+                )
+            positional = token
+            index += 1
+        if positional is not None:
+            if pid is not None or name is not None:
+                raise CallbackError(
+                    "Metasploit migrate target specified both positionally and with -P/-N"
+                )
+            if positional.isdigit():
+                pid = _positive_pid(positional)
+            else:
+                name = positional.strip()
+        if pid is not None and name is not None:
+            raise CallbackError("Metasploit migrate accepts either a PID or a process name, not both")
+        if pid is None and not name:
+            raise CallbackError("Metasploit 'migrate' requires a target PID or process name")
+        return {
+            "verb": "migrate",
+            "line": line,
+            "pid": pid,
+            "name": name,
+            "timeout": timeout,
+            "writable_dir": writable_dir,
+        }
+
+    raise CallbackError(
+        f"unsupported Metasploit scenario command {verb_raw!r}; "
+        "supported: execute, shell, migrate"
+    )
+
+
+def parse_ps_output(text: str) -> list[dict[str, Any]]:
+    """Parse Meterpreter's ``ps`` table into PID/name/arch records."""
+    entries: list[dict[str, Any]] = []
+    for line in str(text).splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        parts = stripped.split()
+        if len(parts) < 3 or not (parts[0].isdigit() and parts[1].isdigit()):
+            continue
+        arch = ""
+        if len(parts) >= 4 and parts[3].lower() in {"x86", "x64", "x86_64", "arm", "arm64"}:
+            arch = parts[3].lower()
+        entries.append({
+            "pid": int(parts[0], 10),
+            "ppid": int(parts[1], 10),
+            "name": parts[2],
+            "arch": arch,
+        })
+    return entries
+
+
+def _meterpreter_error_lines(text: str) -> list[str]:
+    return [
+        line.strip()
+        for line in str(text).splitlines()
+        if re.match(r"^\s*\[-\]", line)
+    ]
 
 
 class MetasploitRPCClient:
@@ -300,6 +461,334 @@ class MetasploitIntegration(CallbackIntegration):
 
     def list_callbacks(self) -> list[dict]:
         return summarize_sessions(self._rpc.session_list())
+
+    # -- agent commands -------------------------------------------------------
+
+    @staticmethod
+    def _sid(callback_id: str) -> int | str:
+        text = str(callback_id).strip()
+        if not text:
+            raise CallbackError("Metasploit session id is required")
+        try:
+            return int(text, 10)
+        except ValueError:
+            return text
+
+    def _interactive_read(self, sid: int | str) -> str:
+        response = self._rpc.call("session.interactive_read", [sid])
+        if isinstance(response, dict):
+            data = response.get("data")
+            return "" if data is None else str(data)
+        if isinstance(response, str):
+            return response
+        return ""
+
+    def _drain_interactive(self, sid: int | str) -> str:
+        chunks: list[str] = []
+        for _ in range(200):
+            chunk = self._interactive_read(sid)
+            if not chunk:
+                break
+            chunks.append(chunk)
+        return "".join(chunks)
+
+    def _run_single(self, sid: int | str, command: str) -> None:
+        response = self._rpc.call("session.meterpreter_run_single", [sid, command])
+        if isinstance(response, dict):
+            result = response.get("result")
+            if result not in (None, "", "success"):
+                raise CallbackError(
+                    f"Metasploit command {command!r} was not accepted: {result}"
+                )
+
+    def _sleep_step(self, remaining: float) -> None:
+        delay = min(max(float(self.poll_interval_s), 0.01), 0.25, remaining)
+        if delay > 0:
+            time.sleep(delay)
+
+    def _collect_until(
+        self,
+        sid: int | str,
+        command: str,
+        timeout_s: float,
+        done,
+        *,
+        quiet_grace: float = 0.0,
+    ) -> str:
+        wait = max(float(timeout_s), 0.05)
+        deadline = time.monotonic() + wait
+        output = ""
+        last_data_at = 0.0
+        while True:
+            chunk = self._interactive_read(sid)
+            now = time.monotonic()
+            if chunk:
+                output += chunk
+                last_data_at = now
+            if done(output):
+                if quiet_grace <= 0 or (last_data_at and now - last_data_at >= quiet_grace):
+                    return output
+            remaining = deadline - now
+            if remaining <= 0:
+                raise CallbackError(
+                    f"Metasploit command {command!r} did not complete within {wait:g}s"
+                )
+            self._sleep_step(remaining)
+
+    def _resolve_process_pid(
+        self,
+        sid: int | str,
+        process_name: str,
+        timeout_s: float,
+    ) -> int:
+        self._drain_interactive(sid)
+        ps_command = f"ps -S {process_name} -x"
+        self._run_single(sid, ps_command)
+        text = self._collect_until(
+            sid,
+            ps_command,
+            min(max(float(timeout_s), 1.0), 10.0),
+            lambda value: bool(value.strip()),
+            quiet_grace=min(max(float(self.poll_interval_s), 0.05), 0.25),
+        )
+        errors = _meterpreter_error_lines(text)
+        if errors:
+            raise CallbackError(
+                f"Metasploit could not list processes to resolve {process_name!r}: "
+                f"{'; '.join(errors)}"
+            )
+        entries = parse_ps_output(text)
+        target = process_name.strip().lower()
+        exact = [
+            entry for entry in entries
+            if str(entry.get("name", "")).strip().lower() == target
+        ]
+        if not exact:
+            raise CallbackError(f"Metasploit process {process_name!r} not found")
+        x64 = [
+            entry for entry in exact
+            if str(entry.get("arch", "")).strip().lower() in {"x64", "x86_64"}
+        ]
+        candidates = x64 or exact
+        return int(candidates[0]["pid"])
+
+    def _execute_meterpreter_command(
+        self,
+        sid: int | str,
+        command: str,
+        timeout_s: float,
+        *,
+        success_check,
+        quiet_grace: float = 0.1,
+    ) -> tuple[bool, str, str]:
+        self._drain_interactive(sid)
+        self._run_single(sid, command)
+        error_re = re.compile(r"(?m)^\s*\[-\]")
+
+        def done(text: str) -> bool:
+            return bool(error_re.search(text)) or bool(success_check(text))
+
+        output = self._collect_until(
+            sid,
+            command,
+            timeout_s,
+            done,
+            quiet_grace=quiet_grace,
+        )
+        errors = _meterpreter_error_lines(output)
+        if errors:
+            return False, "", "\n".join(errors)
+        return True, output, ""
+
+    def _run_shell_command(
+        self,
+        sid: int | str,
+        command: str,
+        timeout_s: float,
+        *,
+        wait_for_output: bool = True,
+    ) -> str:
+        self._drain_interactive(sid)
+        start_timeout = min(max(float(timeout_s), 1.0), 10.0)
+        self._run_single(sid, "shell")
+        deadline = time.monotonic() + start_timeout
+        startup = ""
+        while True:
+            chunk = self._interactive_read(sid)
+            now = time.monotonic()
+            if chunk:
+                startup += chunk
+            if re.search(r"Channel\s+\d+\s+created\.", startup):
+                break
+            remaining = deadline - now
+            if remaining <= 0:
+                detail = startup.strip()
+                errors = _meterpreter_error_lines(startup)
+                if errors:
+                    detail = "; ".join(errors)
+                raise CallbackError(
+                    "Metasploit could not start an interactive shell"
+                    + (f": {detail}" if detail else "")
+                )
+            self._sleep_step(remaining)
+        # Give the interactive channel loop a moment to enter its read loop.
+        time.sleep(min(max(float(self.poll_interval_s), 0.01), 0.05))
+        self._drain_interactive(sid)
+
+        if not wait_for_output:
+            try:
+                self._rpc.call(
+                    "session.interactive_write",
+                    [sid, f"{command} & exit"],
+                )
+            except CallbackError:
+                pass
+            return ""
+
+        marker = f"__MUTAGEN_DONE_{secrets.token_hex(8)}__"
+        marker_re = re.compile(
+            r"(?m)^[ \t]*" + re.escape(marker) + r"[ \t]*\r?$"
+        )
+        self._rpc.call(
+            "session.interactive_write",
+            [sid, f"{command} & echo {marker}"],
+        )
+        try:
+            raw = self._collect_until(
+                sid,
+                command,
+                timeout_s,
+                lambda text: bool(marker_re.search(text)),
+                quiet_grace=0.0,
+            )
+        finally:
+            try:
+                self._rpc.call("session.interactive_write", [sid, "exit"])
+            except CallbackError:
+                pass
+            time.sleep(min(max(float(self.poll_interval_s), 0.01), 0.05))
+            try:
+                self._drain_interactive(sid)
+            except CallbackError:
+                pass
+
+        lines = []
+        for line in raw.splitlines():
+            if marker in line:
+                continue
+            lines.append(line)
+        return "\n".join(lines).strip()
+
+    def execute_command(
+        self,
+        callback_id: str,
+        command: str,
+        timeout_s: float | None = None,
+        wait_for_result: bool = True,
+    ) -> dict:
+        """Run a Meterpreter scenario command through ``msgrpc``.
+
+        Scenario syntax: ``execute -f <file> [options]``, ``shell <command...>``
+        and ``migrate <pid|process-name> [options]``. Output is collected from
+        the session's interactive output buffer; ``shell`` spawns a Meterpreter
+        shell channel and appends a unique completion marker.
+        """
+        parsed = parse_metasploit_command(command)
+        sid = self._sid(callback_id)
+        wait = self.timeout_s if timeout_s is None else float(timeout_s)
+        verb = parsed["verb"]
+
+        if verb == "execute":
+            native = parsed["line"]
+            base_details = {"verb": verb, "cmdline": native, "session_id": str(callback_id)}
+            if not wait_for_result:
+                self._run_single(sid, native)
+                return self.command_result(
+                    True, command, output="", dispatched=True, **base_details
+                )
+            ok, stdout, stderr = self._execute_meterpreter_command(
+                sid,
+                native,
+                wait,
+                success_check=lambda text: bool(
+                    re.search(r"Process\s+\d+\s+created\.", text)
+                ),
+            )
+            output = stdout or stderr
+            return self.command_result(
+                ok,
+                command,
+                stdout=stdout,
+                stderr=stderr,
+                message=stderr,
+                output=output,
+                **base_details,
+            )
+
+        if verb == "shell":
+            base_details = {
+                "verb": verb,
+                "cmdline": parsed["command"],
+                "session_id": str(callback_id),
+            }
+            if not wait_for_result:
+                self._run_shell_command(
+                    sid, parsed["command"], wait, wait_for_output=False
+                )
+                return self.command_result(
+                    True, command, output="", dispatched=True, **base_details
+                )
+            output = self._run_shell_command(sid, parsed["command"], wait)
+            return self.command_result(
+                True,
+                command,
+                stdout=output,
+                stderr="",
+                message="",
+                output=output,
+                **base_details,
+            )
+
+        # migrate
+        pid = parsed.get("pid")
+        target = parsed.get("name")
+        details: dict[str, Any] = {
+            "verb": verb,
+            "session_id": str(callback_id),
+        }
+        if pid is None and target:
+            pid = self._resolve_process_pid(sid, str(target), wait)
+            details["target"] = str(target)
+        if pid is None:
+            raise CallbackError("Metasploit migrate requires a target PID or process name")
+        parts = ["migrate", str(pid)]
+        if parsed.get("timeout") is not None:
+            parts.extend(["-t", str(parsed["timeout"])])
+        if parsed.get("writable_dir"):
+            parts.extend(["-p", str(parsed["writable_dir"])])
+        native = " ".join(parts)
+        details.update({"pid": int(pid), "cmdline": native})
+        if not wait_for_result:
+            self._run_single(sid, native)
+            return self.command_result(
+                True, command, output="", dispatched=True, **details
+            )
+        ok, stdout, stderr = self._execute_meterpreter_command(
+            sid,
+            native,
+            wait,
+            success_check=lambda text: "Migration completed successfully." in text,
+            quiet_grace=0.0,
+        )
+        return self.command_result(
+            ok,
+            command,
+            stdout=stdout,
+            stderr=stderr,
+            message=stderr,
+            output=stdout or stderr,
+            **details,
+        )
 
     def close(self) -> None:
         # Connections are per-request (Connection: close), nothing persistent.

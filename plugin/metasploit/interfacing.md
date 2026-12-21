@@ -79,6 +79,37 @@ reported separately as `uuid`.
 which defaults to HTTPS on port 55553). The config explicitly sets
 `ssl: false`, `port: 55552`.
 
+## Scenario command RPC
+
+Meterpreter scenario commands use the session RPC methods in
+`lib/msf/core/rpc/v10/rpc_session.rb`:
+
+```text
+["session.meterpreter_run_single", "<token>", 1, "execute -f tasklist.exe"]
+  -> {"result" => "success"}
+
+["session.interactive_read", "<token>", 1]
+  -> {"data" => "Process 4321 created.\r\n"}
+
+["session.interactive_write", "<token>", 1, "tasklist.exe & echo __MUTAGEN_DONE_...__"]
+  -> {"result" => "success"}
+```
+
+`session.meterpreter_run_single` runs the command asynchronously in the
+session console and appends output to the session's `Rex::Ui::Text::Output::Buffer`;
+`session.interactive_read` drains that buffer. The plugin polls until the
+command-specific completion marker appears (`Process <pid> created.` for
+`execute`, `Migration completed successfully.` for `migrate`, or a unique
+completion-marker line for `shell`) and treats `[-]` console lines as errors.
+
+For `shell`, the plugin first runs the Meterpreter `shell` command, waits for
+`Channel <id> created.`, then writes the scenario command through
+`session.interactive_write` (which forwards to the interacting channel) and
+finishes by writing `exit` to close the shell channel. For `migrate`, a
+process name is resolved with `ps -S <name> -x`, parsed from Meterpreter's
+process table and converted to a PID before running `migrate <pid>`;
+`migrate` keeps the same session ID after the operation completes.
+
 ## Server setup (proven test configuration)
 
 In `~/repos/metasploit-framework`:

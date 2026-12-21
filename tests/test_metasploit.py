@@ -91,6 +91,247 @@ def test_metasploit_staged_example_config_loads():
     assert parsed.out == "tmp/msf_http_8888.exe"
 
 
+def test_metasploit_example_configs_define_scenarios():
+    for name in ("config.json", "config_staged.json"):
+        cfg = load_config(PLUGIN_DIR / name)
+        assert cfg.c2_scenarios is not None
+        assert cfg.c2_scenarios.callback.type == "metasploit"
+        assert [s.name for s in cfg.c2_scenarios.scenarios] == [
+            "local_program_execution",
+            "shell",
+            "migrate",
+        ]
+        local, shell, migrate = cfg.c2_scenarios.scenarios
+        assert local.commands == ["execute -f tasklist.exe"]
+        assert local.expect_contains == ["Process", "created."]
+        assert shell.commands == ["shell tasklist.exe"]
+        assert shell.expect_contains == ["Image Name", "tasklist.exe"]
+        assert migrate.commands == ["migrate StartMenuExperienceHost.exe"]
+        assert migrate.expect_contains == ["Migration completed successfully"]
+        assert migrate.timeout_s == 60
+
+
+def test_metasploit_command_parser_and_ps_output_parser():
+    module = _callback_module()
+
+    assert module.parse_metasploit_command("execute -f tasklist.exe") == {
+        "verb": "execute",
+        "line": "execute -f tasklist.exe",
+    }
+    shell = module.parse_metasploit_command("  shell tasklist.exe /FO CSV ")
+    assert shell == {
+        "verb": "shell",
+        "line": "shell tasklist.exe /FO CSV",
+        "command": "tasklist.exe /FO CSV",
+    }
+    migrate = module.parse_metasploit_command("migrate StartMenuExperienceHost.exe")
+    assert migrate["verb"] == "migrate"
+    assert migrate["name"] == "StartMenuExperienceHost.exe"
+    assert migrate["pid"] is None
+    assert module.parse_metasploit_command("migrate -P 4321 -t 60")["pid"] == 4321
+    assert module.parse_metasploit_command("migrate -N StartMenuExperienceHost.exe")["name"] == (
+        "StartMenuExperienceHost.exe"
+    )
+
+    with pytest.raises(CallbackError, match="empty Metasploit scenario command"):
+        module.parse_metasploit_command("   ")
+    with pytest.raises(CallbackError, match="requires -f"):
+        module.parse_metasploit_command("execute -a foo")
+    with pytest.raises(CallbackError, match="requires a command argument"):
+        module.parse_metasploit_command("shell")
+    with pytest.raises(CallbackError, match="requires a target"):
+        module.parse_metasploit_command("migrate")
+    with pytest.raises(CallbackError, match="positive integer"):
+        module.parse_metasploit_command("migrate -P zero")
+    with pytest.raises(CallbackError, match="unsupported Metasploit scenario command"):
+        module.parse_metasploit_command("ls /")
+
+    entries = module.parse_ps_output(
+        "Filtering on 'StartMenuExperienceHost.exe'\r\n"
+        "\r\n"
+        " PID   PPID  Name                          Arch  Session  User\r\n"
+        " ---   ----  ----                          ----  -------  ----\r\n"
+        " 999   1     StartMenuExperienceHost.exe   x86   1        LAB\\user\r\n"
+        " 6164  5460  StartMenuExperienceHost.exe   x64   1        LAB\\user\r\n"
+        " 700   1     notepad.exe                   x64   1        LAB\\user\r\n"
+        "not-a-row\r\n"
+    )
+    assert entries == [
+        {
+            "pid": 999,
+            "ppid": 1,
+            "name": "StartMenuExperienceHost.exe",
+            "arch": "x86",
+        },
+        {
+            "pid": 6164,
+            "ppid": 5460,
+            "name": "StartMenuExperienceHost.exe",
+            "arch": "x64",
+        },
+        {
+            "pid": 700,
+            "ppid": 1,
+            "name": "notepad.exe",
+            "arch": "x64",
+        },
+    ]
+
+
+def _command_client(module, server):
+    return create_callback(
+        CallbackConfig(
+            type="metasploit",
+            timeout_s=2,
+            poll_interval_s=0.01,
+            options={
+                "host": "127.0.0.1",
+                "port": server.port,
+                "username": "msf",
+                "password": "mutagen",
+                "request_timeout_s": 5,
+            },
+        )
+    )
+
+
+def test_metasploit_execute_command_returns_process_created_output():
+    module = _callback_module()
+    server = _RPCServer(module).start()
+    try:
+        server.sessions = {7: {"type": "meterpreter", "platform": "windows"}}
+        server.run_single_outputs["execute -f tasklist.exe"] = [
+            "Process 4321 created.\r\n"
+        ]
+        client = _command_client(module, server)
+        result = client.execute_command("7", "execute -f tasklist.exe", timeout_s=1)
+        assert result["ok"] is True
+        assert "Process 4321 created." in result["output"]
+        assert result["stdout"] == result["output"]
+        assert result["stderr"] == ""
+        assert result["verb"] == "execute"
+        assert result["cmdline"] == "execute -f tasklist.exe"
+        assert server.run_single_commands == [(7, "execute -f tasklist.exe")]
+    finally:
+        server.close()
+
+
+def test_metasploit_shell_command_uses_channel_and_strips_marker():
+    module = _callback_module()
+    server = _RPCServer(module).start()
+    try:
+        server.sessions = {7: {"type": "meterpreter", "platform": "windows"}}
+
+        def on_run_single(sid, command, srv):
+            if command == "shell":
+                srv.interactive_read_chunks.append(
+                    "Process 777 created.\r\nChannel 5 created.\r\n"
+                )
+
+        def on_write(sid, data, srv):
+            if "& echo __MUTAGEN_DONE_" in data:
+                marker = data.split("& echo ", 1)[1].strip()
+                srv.interactive_read_chunks.append(
+                    "Image Name      PID  Session Name\r\n"
+                    "tasklist.exe    777  Console\r\n"
+                    f"{marker}\r\n"
+                )
+
+        server.on_run_single = on_run_single
+        server.on_interactive_write = on_write
+        client = _command_client(module, server)
+        result = client.execute_command("7", "shell tasklist.exe", timeout_s=1)
+        assert result["ok"] is True
+        assert "Image Name" in result["output"]
+        assert "tasklist.exe" in result["output"]
+        assert "__MUTAGEN_DONE_" not in result["output"]
+        assert result["verb"] == "shell"
+        assert server.run_single_commands == [(7, "shell")]
+        assert server.interactive_writes[0][1].startswith("tasklist.exe & echo __MUTAGEN_DONE_")
+        assert server.interactive_writes[-1] == (7, "exit")
+    finally:
+        server.close()
+
+
+def test_metasploit_migrate_command_resolves_process_name_to_pid():
+    module = _callback_module()
+    server = _RPCServer(module).start()
+    try:
+        server.sessions = {7: {"type": "meterpreter", "platform": "windows"}}
+        server.run_single_outputs["ps -S StartMenuExperienceHost.exe -x"] = [
+            "Filtering on 'StartMenuExperienceHost.exe'\r\n\r\n"
+            " PID   PPID  Name                          Arch  Session  User\r\n"
+            " 999   1     StartMenuExperienceHost.exe   x86   1        LAB\\user\r\n"
+            " 6164  5460  StartMenuExperienceHost.exe   x64   1        LAB\\user\r\n"
+        ]
+        server.run_single_outputs["migrate 6164"] = [
+            "[*] Migrating from 123 to 6164...\r\n",
+            "[*] Migration completed successfully.\r\n",
+        ]
+        client = _command_client(module, server)
+        result = client.execute_command(
+            "7", "migrate StartMenuExperienceHost.exe", timeout_s=1
+        )
+        assert result["ok"] is True
+        assert "Migration completed successfully." in result["output"]
+        assert result["pid"] == 6164
+        assert result["target"] == "StartMenuExperienceHost.exe"
+        assert result["cmdline"] == "migrate 6164"
+        assert server.run_single_commands == [
+            (7, "ps -S StartMenuExperienceHost.exe -x"),
+            (7, "migrate 6164"),
+        ]
+    finally:
+        server.close()
+
+
+def test_metasploit_migrate_numeric_pid_and_errors():
+    module = _callback_module()
+    server = _RPCServer(module).start()
+    try:
+        server.sessions = {7: {"type": "meterpreter", "platform": "windows"}}
+        server.run_single_outputs["migrate 4321"] = [
+            "[*] Migration completed successfully.\r\n"
+        ]
+        client = _command_client(module, server)
+        result = client.execute_command("7", "migrate 4321", timeout_s=1)
+        assert result["ok"] is True
+        assert result["pid"] == 4321
+        assert server.run_single_commands == [(7, "migrate 4321")]
+
+        server.run_single_outputs["execute -f missing.exe"] = [
+            "[-] Error running command execute: file not found\r\n"
+        ]
+        failed = client.execute_command("7", "execute -f missing.exe", timeout_s=1)
+        assert failed["ok"] is False
+        assert "file not found" in failed["stderr"]
+
+        server.run_single_outputs["ps -S Missing.exe -x"] = [
+            "No matching processes were found.\r\n"
+        ]
+        with pytest.raises(CallbackError, match="not found"):
+            client.execute_command("7", "migrate Missing.exe", timeout_s=1)
+    finally:
+        server.close()
+
+
+def test_metasploit_command_no_wait_dispatch():
+    module = _callback_module()
+    server = _RPCServer(module).start()
+    try:
+        server.sessions = {7: {"type": "meterpreter", "platform": "windows"}}
+        client = _command_client(module, server)
+        result = client.execute_command(
+            "7", "execute -f tasklist.exe", wait_for_result=False
+        )
+        assert result["ok"] is True
+        assert result["dispatched"] is True
+        assert server.run_single_commands == [(7, "execute -f tasklist.exe")]
+        assert server.interactive_writes == []
+    finally:
+        server.close()
+
+
 def _ruby_strings(value):
     """Mimic msgpack-ruby encoding Ruby String values as bin fields."""
     if isinstance(value, str):
@@ -110,6 +351,12 @@ class _RPCServer:
         self.token = token
         self.sessions: dict[int, dict] = {}
         self.requests: list[list] = []
+        self.run_single_commands: list[tuple[object, str]] = []
+        self.run_single_outputs: dict[str, list[str]] = {}
+        self.interactive_read_chunks: list[str] = []
+        self.interactive_writes: list[tuple[object, str]] = []
+        self.on_run_single = None
+        self.on_interactive_write = None
         self.invalid_token_once = False
         self.bad_body: bytes | None = None
         self.httpd: ThreadingHTTPServer | None = None
@@ -173,6 +420,30 @@ class _RPCServer:
                         )
                         return
                     self._send_msgpack(200, dict(outer.sessions))
+                    return
+                if method == "session.meterpreter_run_single":
+                    sid, command = request[2], request[3]
+                    outer.run_single_commands.append((sid, str(command)))
+                    if outer.on_run_single is not None:
+                        outer.on_run_single(sid, str(command), outer)
+                    for chunk in outer.run_single_outputs.pop(str(command), []):
+                        outer.interactive_read_chunks.append(chunk)
+                    self._send_msgpack(200, {"result": "success"})
+                    return
+                if method == "session.interactive_read":
+                    data = (
+                        outer.interactive_read_chunks.pop(0)
+                        if outer.interactive_read_chunks
+                        else ""
+                    )
+                    self._send_msgpack(200, {"data": data})
+                    return
+                if method == "session.interactive_write":
+                    sid, data = request[2], request[3]
+                    outer.interactive_writes.append((sid, str(data)))
+                    if outer.on_interactive_write is not None:
+                        outer.on_interactive_write(sid, str(data), outer)
+                    self._send_msgpack(200, {"result": "success"})
                     return
                 self._send_msgpack(
                     500,

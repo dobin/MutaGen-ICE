@@ -101,9 +101,10 @@ The handler listens on `0.0.0.0:8888`; the callback RPC listener is
 `127.0.0.1:55552`. Without a database connected Metasploit warns about payload
 UUID tracking, but sessions still open and appear in `session.list`.
 
-## Stdlib MessagePack
+## MessagePack dependency
 
-`msgpack_codec.py` implements the subset of MessagePack needed for `msgrpc`
-RPC: positive/negative fixint, uint8/16/32/64, int8/16/32/64, float32/64, nil,
-booleans, fixstr/str8/16/32, bin8/16/32, fixarray/array16/32, fixmap/map16/32.
-No third-party Python packages are required.
+The plugin uses the `msgpack` Python library (see `requirements.txt`) to encode
+and decode `msgrpc` RPC bodies instead of maintaining a hand-written codec.
+Requests are packed with `use_bin_type=True`; responses are unpacked with
+`raw=False` and `strict_map_key=False` so both integer session IDs and Ruby's
+bin-encoded strings are accepted, then normalized to text for the callback API.

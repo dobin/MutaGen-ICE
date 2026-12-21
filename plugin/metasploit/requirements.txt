@@ -1,0 +1,3 @@
+# Runtime dependency for the Metasploit callback plugin.
+# callback.py encodes/decodes msgrpc MessagePack RPC bodies with msgpack.
+msgpack==1.2.4

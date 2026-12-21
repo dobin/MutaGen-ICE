@@ -7,8 +7,8 @@ it inside the running msfconsole session that hosts the ``multi/handler``:
     load msgrpc User=msf Pass=mutagen ServerHost=127.0.0.1 ServerPort=55552
 
 This plugin authenticates with ``auth.login`` and polls ``session.list`` to
-detect new Meterpreter/shell sessions. Only the standard library is used; the
-minimal MessagePack codec lives in ``msgpack_codec.py``.
+detect new Meterpreter/shell sessions. RPC bodies are encoded and decoded with
+the ``msgpack`` library (see ``requirements.txt``).
 """
 
 from __future__ import annotations
@@ -16,24 +16,16 @@ from __future__ import annotations
 import http.client
 import os
 import ssl
-import sys
-from dataclasses import dataclass, field
-from pathlib import Path
+from dataclasses import dataclass
 from typing import Any, TYPE_CHECKING
+
+import msgpack
 
 from mutagen_ice.callbacks import register_callback
 from mutagen_ice.callbacks.base import CallbackError, CallbackIntegration
 
 if TYPE_CHECKING:  # pragma: no cover
     from mutagen_ice.config import CallbackConfig
-
-# Load the sibling codec even when this file is imported directly by the plugin
-# loader (plugin.<name>.callback) rather than as a package.
-_PLUGIN_DIR = Path(__file__).resolve().parent
-if str(_PLUGIN_DIR) not in sys.path:
-    sys.path.insert(0, str(_PLUGIN_DIR))
-
-from msgpack_codec import MsgpackError, packb, unpackb  # noqa: E402
 
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 55552  # msgrpc plugin default (msfrpcd uses 55553 with TLS)
@@ -84,7 +76,7 @@ def _decode_ruby_strings(value: Any) -> Any:
     """Convert MessagePack bin fields returned by Ruby's msgpack into text.
 
     msgpack-ruby encodes Ruby ``String`` values using the bin family while
-    Metasploit's RPC responses consist of textual fields. Our stdlib decoder
+    Metasploit's RPC responses consist of textual fields. ``msgpack.unpackb``
     keeps bin values as ``bytes``; normalize them for the callback API.
     """
     if isinstance(value, (bytes, bytearray, memoryview)):
@@ -107,7 +99,7 @@ class MetasploitRPCClient:
         self._token: str | None = settings.token or None
 
     def _post(self, payload: list[Any]) -> Any:
-        body = packb(payload)
+        body = msgpack.packb(payload, use_bin_type=True)
         host = self.settings.host
         port = int(self.settings.port)
         endpoint = self.settings.endpoint
@@ -157,8 +149,10 @@ class MetasploitRPCClient:
                 f"Metasploit RPC {host}:{port}{endpoint} returned HTTP {status}: {detail}"
             )
         try:
-            parsed = _decode_ruby_strings(unpackb(data))
-        except MsgpackError as exc:
+            parsed = _decode_ruby_strings(
+                msgpack.unpackb(data, raw=False, strict_map_key=False)
+            )
+        except (msgpack.exceptions.UnpackException, ValueError) as exc:
             raise CallbackError(f"Metasploit RPC returned invalid MessagePack: {exc}") from exc
 
         if isinstance(parsed, dict) and parsed.get("error") is True:

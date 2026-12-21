@@ -7,6 +7,7 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+import msgpack
 import pytest
 
 from mutagen_ice.callbacks import CallbackError, available_callbacks, create_callback
@@ -90,47 +91,6 @@ def test_metasploit_staged_example_config_loads():
     assert parsed.out == "tmp/msf_http_8888.exe"
 
 
-def test_metasploit_msgpack_codec_roundtrip():
-    module = _callback_module()
-    values = [
-        None,
-        True,
-        False,
-        0,
-        127,
-        128,
-        255,
-        256,
-        65535,
-        65536,
-        2**32 - 1,
-        2**32,
-        2**63 - 1,
-        -1,
-        -32,
-        -33,
-        -128,
-        -129,
-        -32768,
-        -32769,
-        -(2**31),
-        -(2**31) - 1,
-        1.5,
-        "",
-        "hello" * 10,
-        b"\x00\x01\xff",
-        [],
-        [1, "two", None],
-        {"result": "success", "token": "TEMPabc", 1: {"nested": [1, 2]}},
-    ]
-    for value in values:
-        assert module.unpackb(module.packb(value)) == value
-    with pytest.raises(module.MsgpackError):
-        module.unpackb(b"\xdb\x00\x00\x00\x05ab")
-    with pytest.raises(module.MsgpackError):
-        module.unpackb(module.packb(1) + b"\x00")
-
-
 def _ruby_strings(value):
     """Mimic msgpack-ruby encoding Ruby String values as bin fields."""
     if isinstance(value, str):
@@ -151,6 +111,7 @@ class _RPCServer:
         self.sessions: dict[int, dict] = {}
         self.requests: list[list] = []
         self.invalid_token_once = False
+        self.bad_body: bytes | None = None
         self.httpd: ThreadingHTTPServer | None = None
         self.thread: threading.Thread | None = None
 
@@ -163,8 +124,7 @@ class _RPCServer:
             def log_message(self, format, *args):  # noqa: A003
                 pass
 
-            def _send_msgpack(self, status: int, payload):
-                body = outer.module.packb(_ruby_strings(payload))
+            def _send_raw(self, status: int, body: bytes):
                 self.send_response(status)
                 self.send_header("Content-Type", "binary/message-pack")
                 self.send_header("Content-Length", str(len(body)))
@@ -172,9 +132,17 @@ class _RPCServer:
                 self.end_headers()
                 self.wfile.write(body)
 
+            def _send_msgpack(self, status: int, payload):
+                body = msgpack.packb(_ruby_strings(payload), use_bin_type=True)
+                self._send_raw(status, body)
+
             def do_POST(self):  # noqa: N802
                 length = int(self.headers.get("Content-Length", "0"))
-                request = outer.module.unpackb(self.rfile.read(length))
+                raw = self.rfile.read(length)
+                if outer.bad_body is not None:
+                    self._send_raw(200, outer.bad_body)
+                    return
+                request = msgpack.unpackb(raw, raw=False, strict_map_key=False)
                 outer.requests.append(request)
                 method = request[0]
                 if method == "auth.login":
@@ -372,6 +340,29 @@ def test_metasploit_callback_reports_auth_and_config_errors():
         )
         with pytest.raises(CallbackError, match="password is not configured"):
             missing.list_callbacks()
+    finally:
+        server.close()
+
+
+def test_metasploit_callback_reports_invalid_msgpack():
+    module = _callback_module()
+    server = _RPCServer(module).start()
+    server.bad_body = b"\xdb\x00\x00\x00\x05ab"
+    try:
+        client = create_callback(
+            CallbackConfig(
+                type="metasploit",
+                options={
+                    "host": "127.0.0.1",
+                    "port": server.port,
+                    "username": "msf",
+                    "password": "mutagen",
+                    "request_timeout_s": 5,
+                },
+            )
+        )
+        with pytest.raises(CallbackError, match="invalid MessagePack"):
+            client.list_callbacks()
     finally:
         server.close()
 

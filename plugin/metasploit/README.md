@@ -10,10 +10,21 @@ Metasploit Framework integration plugin for MutaGen-ICE, targeting a
 | --- | --- |
 | `agent_compile.py` | Regenerates a payload by running the candidate worktree's own `msfvenom` (with that tree's `.ruby-version` Ruby and `BUNDLE_GEMFILE`). |
 | `callback.py` | `metasploit` callback plugin: authenticates to the running msfconsole's `msgrpc` plugin over HTTP MessagePack RPC and polls `session.list` for `functionality_check`. |
-| `msgpack_codec.py` | Standard-library-only MessagePack encoder/decoder for the Metasploit RPC wire format. |
+| `requirements.txt` | Third-party Python dependency for `callback.py` (`msgpack`). |
 | `config.json` | Example MutaGen-ICE project config for `~/repos/metasploit-framework`, `windows/x64/meterpreter_reverse_http` (stageless) on `192.168.88.13:8888`, and `msgrpc` on `127.0.0.1:55552`. |
 | `config_staged.json` | Same example using the staged payload `windows/x64/meterpreter/reverse_http` in a separate `.mutagen/metasploit_staged/` work tree. |
 | `interfacing.md` | Notes on the `msgrpc` RPC protocol and payload generation. |
+
+## Python dependencies
+
+The callback plugin decodes and encodes `msgrpc` MessagePack RPC bodies with
+the `msgpack` library instead of a hand-written codec. Install its requirements
+into the repository virtual environment:
+
+```bash
+uv pip install --python .venv/bin/python -r plugin/metasploit/requirements.txt
+# or: .venv/bin/python -m pip install -r plugin/metasploit/requirements.txt
+```
 
 ## Build tool
 

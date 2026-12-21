@@ -1,0 +1,3 @@
+# Runtime dependency for the AdaptixC2 agent build tool.
+# agent_compile.py parses AdaptixC2 profile.yaml/config.yaml with PyYAML.
+PyYAML==6.0.5

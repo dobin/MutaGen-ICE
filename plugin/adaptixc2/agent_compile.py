@@ -25,6 +25,8 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+import yaml
+
 def _resolve_root(explicit=None):
     if explicit:
         return Path(explicit).resolve()
@@ -109,10 +111,16 @@ def check_toolchain():
 def read_agent_watermark():
     config_path = BEACON_DIR / "config.yaml"
     if config_path.is_file():
-        text = config_path.read_text(encoding="utf-8", errors="replace")
-        match = re.search(r'^\s*agent_watermark:\s*["\']?([0-9a-fA-F]{8})["\']?', text, re.M)
-        if match:
-            return match.group(1)
+        try:
+            config = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+        except (OSError, yaml.YAMLError):
+            config = None
+        if isinstance(config, dict):
+            raw = config.get("agent_watermark")
+            if raw is not None:
+                watermark = str(raw).strip()
+                if re.fullmatch(r"[0-9a-fA-F]{8}", watermark):
+                    return watermark
     return "be4c0149"
 
 
@@ -235,29 +243,25 @@ def load_agent_config(path, args):
 
 
 def parse_server_profile(path):
-    result = {}
     try:
-        text = Path(path).read_text(encoding="utf-8")
-    except Exception:
-        return result
-    match = re.search(r"^Teamserver:\s*\n([\s\S]*?)(?=^\S|\Z)", text, re.M)
-    if not match:
-        return result
-    block = match.group(1)
-
-    def scalar(key):
-        m = re.search(rf"^\s+{re.escape(key)}:\s*(?:[\"']?([^\"'#\n]+)[\"']?)\s*(?:#.*)?$", block, re.M)
-        return m.group(1).strip() if m else None
-
-    port = scalar("port")
-    endpoint = scalar("endpoint")
-    password = scalar("password")
+        data = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
+    except (OSError, yaml.YAMLError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    teamserver = data.get("Teamserver")
+    if not isinstance(teamserver, dict):
+        return {}
+    result = {}
+    port = teamserver.get("port")
+    endpoint = teamserver.get("endpoint")
+    password = teamserver.get("password")
     if port:
         result["port"] = int(port)
     if endpoint:
-        result["endpoint"] = endpoint
+        result["endpoint"] = str(endpoint)
     if password:
-        result["password"] = password
+        result["password"] = str(password)
     return result
 
 

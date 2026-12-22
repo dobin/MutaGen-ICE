@@ -184,7 +184,7 @@ The Merlin callback integration supports Merlin scenarios using Merlin CLI synta
     {
       "name": "remote_program_execution",
       "description": "Upload the mingw hello-world PE and execute it via the spawn-to process with execute-pe",
-      "commands": ["execute-pe /home/dobin/repos/Mutagen-ICE/tests/testdata/hello.exe"],
+      "commands": ["execute-pe /home/dobin/repos/Mutagen-ICE/data/exe/hello.exe"],
       "expect_contains": ["hello world from mingw"]
     },
     {

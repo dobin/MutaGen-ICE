@@ -189,7 +189,7 @@ def test_merlin_callback_registered_and_example_config_loads():
     assert local.commands == ["shell tasklist.exe", "run tasklist.exe"]
     assert local.expect_contains == ["Image Name", "tasklist.exe"]
     assert remote.commands == [
-        "execute-pe /home/dobin/repos/Mutagen-ICE/tests/testdata/hello.exe",
+        "execute-pe /home/dobin/repos/Mutagen-ICE/data/exe/hello.exe",
     ]
     assert remote.expect_contains == ["hello world from mingw"]
     assert inject.commands == [
@@ -201,11 +201,11 @@ def test_merlin_callback_registered_and_example_config_loads():
     assert (REPO_ROOT / "data" / "shellcodes" / "print_message.bin").is_file()
     assert cfg.c2_scenarios.callback.type == "merlin"
 
-    testdata = REPO_ROOT / "tests" / "testdata"
-    hello = testdata / "hello.exe"
+    exe_dir = REPO_ROOT / "data" / "exe"
+    hello = exe_dir / "hello.exe"
     assert hello.is_file()
     assert hello.read_bytes()[:2] == b"MZ"
-    assert "hello world from mingw" in (testdata / "hello.c").read_text(encoding="utf-8")
+    assert "hello world from mingw" in (exe_dir / "hello.c").read_text(encoding="utf-8")
 
     module = _load_agent_compile()
     parsed = module.parse_args(cfg.build_command[1:])

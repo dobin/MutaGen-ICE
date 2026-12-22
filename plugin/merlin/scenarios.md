@@ -35,9 +35,9 @@ fail the scenario.
 
 1. `execute-pe <local hello.exe>` — uploads the PE, converts it to shellcode
    on the server, and executes it via the spawn-to process (`ExecutePE` RPC).
-   The scenario uses the shared test fixture `tests/testdata/hello.exe`, a small
-   C program (`tests/testdata/hello.c`) cross-compiled with MinGW-w64
-   (`tests/testdata/build_hello.sh`). The callback plugin reads the PE file from
+   The scenario uses the shared test fixture `data/exe/hello.exe`, a small
+   C program (`data/exe/hello.c`) cross-compiled with MinGW-w64
+   (`data/exe/build_hello.sh`). The callback plugin reads the PE file from
    the MutaGen-ICE host before uploading.
 
 Expectation: command output contains `hello world from mingw`, and
@@ -66,8 +66,8 @@ Notes:
 - The Merlin server needs an H2C listener on port 8443 (PSK `notmerlin`) before
   running scenarios; create/start it from `merlinCLI` after every server restart.
 - `execute-pe` converts the PE to shellcode with Donut and injects it into the
-  spawn-to process. Use a native Windows PE such as `tests/testdata/hello.exe`;
+  spawn-to process. Use a native Windows PE such as `data/exe/hello.exe`;
   Wine builtin executables such as `tasklist.exe` can hang when
   converted/injected, even though `shell`/`run` execute them normally.
-- Rebuild the shared helper PE with `tests/testdata/build_hello.sh` after
-  editing `tests/testdata/hello.c` (requires `x86_64-w64-mingw32-gcc`).
+- Rebuild the shared helper PE with `data/exe/build_hello.sh` after
+  editing `data/exe/hello.c` (requires `x86_64-w64-mingw32-gcc`).

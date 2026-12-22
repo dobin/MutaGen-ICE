@@ -245,5 +245,5 @@ python -m mutagen_ice.cli init plugin/metasploit/config_staged.json
 python -m mutagen_ice.cli run plugin/metasploit/config_staged.json
 ```
 
-See `tests/test_metasploit.py` for unit coverage and `interfacing.md` for the
+See `plugin/metasploit/test_metasploit.py` for unit coverage and `interfacing.md` for the
 RPC protocol details.

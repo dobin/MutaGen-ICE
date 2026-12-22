@@ -176,5 +176,5 @@ python -m mutagen_ice.cli init plugin/havoc/config.json
 python -m mutagen_ice.cli run plugin/havoc/config.json
 ```
 
-See `test_havoc` tests at `tests/test_havoc.py` for the unit coverage and
+See `test_havoc` tests at `plugin/havoc/test_havoc.py` for the unit coverage and
 `interfacing.md` for the wire format.

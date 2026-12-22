@@ -16,8 +16,8 @@ import pytest
 from mutagen_ice.callbacks import CallbackError, available_callbacks, create_callback
 from mutagen_ice.config import CallbackConfig, load_config
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
-PLUGIN_DIR = REPO_ROOT / "plugin" / "havoc"
+REPO_ROOT = Path(__file__).resolve().parents[2]
+PLUGIN_DIR = Path(__file__).resolve().parent
 
 
 def _callback_module():

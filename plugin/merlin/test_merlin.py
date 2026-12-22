@@ -18,8 +18,8 @@ from mutagen_ice.callbacks import CallbackError, available_callbacks, create_cal
 from mutagen_ice.config import CallbackConfig, load_config
 from plugin.merlin import merlin_rpc_pb2 as rpc_pb2
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
-PLUGIN_DIR = REPO_ROOT / "plugin" / "merlin"
+REPO_ROOT = Path(__file__).resolve().parents[2]
+PLUGIN_DIR = Path(__file__).resolve().parent
 
 
 def _load_agent_compile():

@@ -6,8 +6,8 @@ from pathlib import Path
 
 from mutagen_ice.config import load_config
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
-PLUGIN_DIR = REPO_ROOT / "plugin" / "adaptixc2"
+REPO_ROOT = Path(__file__).resolve().parents[2]
+PLUGIN_DIR = Path(__file__).resolve().parent
 
 
 def _load_agent_compile():

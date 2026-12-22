@@ -125,5 +125,5 @@ python -m mutagen_ice.cli init plugin/sliver/config.json
 python -m mutagen_ice.cli run plugin/sliver/config.json
 ```
 
-See `tests/test_sliver.py` for unit coverage and `interfacing.md` for the
+See `plugin/sliver/test_sliver.py` for unit coverage and `interfacing.md` for the
 external-builder/MCP interaction details.

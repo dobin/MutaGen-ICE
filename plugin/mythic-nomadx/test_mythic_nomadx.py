@@ -10,8 +10,8 @@ import pytest
 from mutagen_ice.callbacks import available_callbacks, create_callback
 from mutagen_ice.config import CallbackConfig, load_config
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
-PLUGIN_DIR = REPO_ROOT / "plugin" / "mythic-nomadx"
+REPO_ROOT = Path(__file__).resolve().parents[2]
+PLUGIN_DIR = Path(__file__).resolve().parent
 
 
 class _FakeResponse:

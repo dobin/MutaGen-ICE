@@ -162,7 +162,7 @@ python -m mutagen_ice.cli init plugin/merlin/config.json
 python -m mutagen_ice.cli run plugin/merlin/config.json
 ```
 
-See `tests/test_merlin.py` for unit coverage and `interfacing.md` for protocol
+See `plugin/merlin/test_merlin.py` for unit coverage and `interfacing.md` for protocol
 and build details.
 
 

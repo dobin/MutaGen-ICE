@@ -96,6 +96,23 @@ plugin/mythic-nomadx/agent_compile.py \
 Use `--keep-source` to leave the synced source in place instead of restoring
 it. When `--source` is omitted, the existing Mythic service source is used.
 
+## Starting the C2 server
+
+Start Mythic and configure the `http` profile listener in the background:
+
+```bash
+.venv/bin/python plugin/mythic-nomadx/start_c2.py
+# if Docker requires root:
+.venv/bin/python plugin/mythic-nomadx/start_c2.py --sudo
+```
+
+The script starts the Mythic core containers, the installed `http` profile and
+the `nomadx` service with `mythic-cli`, and ensures the `http` profile config
+(`InstalledServices/http/.../config.json`) has a plain-HTTP listener on the
+callback port from `build_command` (default port 80). Use `--status` / `--stop`
+to inspect or stop the profile/agent services. `--mythic-dir` or `MYTHIC_DIR`
+can override the default `~/repos/mythic` location.
+
 ## Callback plugin
 
 `functionality_check.callback` options:

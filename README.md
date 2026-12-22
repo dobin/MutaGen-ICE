@@ -86,7 +86,17 @@ We now have a `plugin/c2/config.json`.
 
 Initialize the project with the `plugin/c2/config.json`. 
 
-Make sure to start the C2, and configure the listeners. 
+Make sure to start the C2, and configure the listeners. Each plugin has a
+`start_c2.py` helper that starts the server in the background and ensures the
+listener/configuration matches that plugin's `config.json`, for example:
+
+```
+python plugin/havoc/start_c2.py
+python plugin/metasploit/start_c2.py
+python plugin/metasploit/start_c2.py --config plugin/metasploit/config_staged.json
+```
+
+Use `--status` to inspect and `--stop` to stop a server started by the script.
 
 Initialize the project. This will also show if it works:
 

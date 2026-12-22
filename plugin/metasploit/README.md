@@ -126,6 +126,23 @@ pprint(cb.list_callbacks())
 PY
 ```
 
+## Starting the C2 server
+
+Start `msfconsole` with the matching handler and `msgrpc` in the background:
+
+```bash
+.venv/bin/python plugin/metasploit/start_c2.py
+# staged config:
+.venv/bin/python plugin/metasploit/start_c2.py --config plugin/metasploit/config_staged.json
+```
+
+The script reads `--payload`, `--lport` and the callback RPC settings from the
+selected config. It starts an `exploit/multi/handler` with the matching staged
+or stageless payload (both configs use port 8888, so it stops a previously
+managed handler when the payload changes) and loads `msgrpc` with the callback
+credentials. Use `--status` / `--stop` to manage it; the log and state are
+stored under `~/.cache/mutagen-ice/c2/`.
+
 ## Callback plugin
 
 `functionality_check.callback` options:

@@ -78,6 +78,24 @@ directly at a `payloads/Demon` directory. Use `--keep-source` to leave the
 synced source in place. When `--source` is omitted, the teamserver's existing
 Demon source is compiled.
 
+## Starting the C2 server
+
+Start the teamserver and configure the listener in the background:
+
+```bash
+.venv/bin/python plugin/havoc/start_c2.py
+# usually needed for port 80 / root-owned data files:
+sudo .venv/bin/python plugin/havoc/start_c2.py
+```
+
+The script launches `havoc server` with a generated profile matching the
+callback credentials and ensures the HTTP listener from `build_command`
+(default `testing` on `192.168.88.13:80`) is online; it creates or replaces it
+over the WebSocket API if needed. Havoc restores listeners from
+`data/teamserver.db`, so an existing matching listener is reused. Use
+`--status` / `--stop` to manage the process; logs are written to
+`<work_dir>/c2/`.
+
 ## Callback plugin
 
 `functionality_check.callback` options:

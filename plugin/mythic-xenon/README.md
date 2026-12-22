@@ -74,6 +74,24 @@ plugin/mythic-xenon/agent_compile.py \
 Use `--keep-source` to leave the synced source in place instead of restoring
 it. When `--source` is omitted, the existing Mythic service source is used.
 
+## Starting the C2 server
+
+Start Mythic and configure the `httpx` profile listener in the background:
+
+```bash
+.venv/bin/python plugin/mythic-xenon/start_c2.py
+# if Docker requires root:
+.venv/bin/python plugin/mythic-xenon/start_c2.py --sudo
+```
+
+The script starts the Mythic core containers, the installed `httpx` profile and
+the `xenon` service with `mythic-cli`, and ensures the `httpx` profile config
+(`InstalledServices/httpx/.../config.json`) has a listener matching the callback
+domain from `build_command` (default `http://192.168.88.13:82`). Use
+`--status` / `--stop` to inspect or stop the profile/agent services.
+`--mythic-dir` or `MYTHIC_DIR` can override the default `~/repos/mythic`
+location.
+
 ## Callback plugin
 
 `functionality_check.callback` options:

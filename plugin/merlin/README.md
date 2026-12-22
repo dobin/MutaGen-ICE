@@ -94,6 +94,20 @@ its data directory relative to the working directory). The gRPC server binds
 `127.0.0.1:50051` and uses the default RPC password `merlin` (matching the
 plugin config).
 
+## Starting the C2 server
+
+Start Merlin and create/start the required H2C listener in one step:
+
+```bash
+.venv/bin/python plugin/merlin/start_c2.py
+```
+
+Merlin does not persist listeners across restarts, so the script starts
+`~/repos/merlin/merlinServer-Linux-x64` in the background and uses its gRPC
+API to create/start the H2C listener from `build_command` (default
+`0.0.0.0:8443`, PSK `notmerlin`). Use `--status` / `--stop` to manage the
+process; logs are written to `<work_dir>/c2/`.
+
 ## Callback plugin
 
 `functionality_check.callback` options:

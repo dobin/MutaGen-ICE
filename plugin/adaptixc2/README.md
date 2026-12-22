@@ -32,6 +32,23 @@ uv pip install --python .venv/bin/python -r plugin/adaptixc2/requirements.txt
 
 The callback plugin (`callback.py`) uses only the Python standard library.
 
+## Starting the C2 server
+
+Start and configure AdaptixC2 for `config.json` in the background:
+
+```bash
+.venv/bin/python plugin/adaptixc2/start_c2.py
+# or: python plugin/adaptixc2/start_c2.py
+```
+
+The script generates a matching profile from `dist/profile.yaml`, starts
+`dist/adaptixserver` from the `dist/` working directory, and ensures the HTTP
+listener exists with the callback address, encryption key and listener
+watermark from `build_command`. AdaptixC2 restores listeners from its SQLite
+database, so the script updates the listener row for the required watermark
+when needed. Use `--status` / `--stop` to manage the process; logs are written
+to `<work_dir>/c2/`.
+
 ## Scenarios
 
 Configured in `plugin/adaptixc2/config.json` under `c2_scenarios`. Scenario

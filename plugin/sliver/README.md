@@ -73,6 +73,22 @@ Important notes:
   helper sources, binaries, and the beacon output do not pollute candidate git
   commits.
 
+## Starting the C2 server
+
+Start Sliver and ensure multiplayer, the operator config and the HTTP listener
+are configured:
+
+```bash
+.venv/bin/python plugin/sliver/start_c2.py
+```
+
+The script starts `sliver-server` in the background with an open stdin pipe so
+persistent listeners from `~/.sliver/sliver.db` are restored, starts multiplayer
+and creates the operator config if missing, and creates the HTTP listener from
+`build_command` (default `192.168.88.13:8080`, domain `dev2.lan`) via
+`sliver-client` when it is not already running. Use `--status` / `--stop` to
+manage the process; logs are written to `<work_dir>/c2/`.
+
 ## Callback plugin
 
 `functionality_check.callback` options:

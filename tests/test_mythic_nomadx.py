@@ -309,6 +309,23 @@ def test_synced_source_replaces_only_agent_entries_and_restores(tmp_path):
     assert (dst / "main.py").read_text() == "service"
 
 
+def test_load_dotenv_parses_env_file(tmp_path):
+    module = _load_build_module()
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        '# Mythic credentials\n'
+        'export MYTHIC_ADMIN_USER="dobin"\n'
+        "MYTHIC_ADMIN_PASSWORD='pa ss'\n"
+        'HASURA_SECRET=s3cret # trailing comment\n',
+        encoding="utf-8",
+    )
+    values = module.load_dotenv(env_file)
+    assert values["MYTHIC_ADMIN_USER"] == "dobin"
+    assert values["MYTHIC_ADMIN_PASSWORD"] == "pa ss"
+    assert values["HASURA_SECRET"] == "s3cret"
+    assert module.load_dotenv(tmp_path / "missing.env") == {}
+
+
 def test_synced_source_rejects_incomplete_source(tmp_path):
     module = _load_build_module()
     src = tmp_path / "src"

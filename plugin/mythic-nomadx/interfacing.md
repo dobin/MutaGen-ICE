@@ -68,3 +68,6 @@ container at `/Mythic/`. Syncing a worktree's `build.zig`, `build.zig.zon`,
 `src/`, and `nomadx/custom-donut/` into that directory before submitting the
 build makes Mythic compile the candidate source. The tool backs up and restores
 those entries after the build unless `--keep-source` is supplied.
+
+Credentials in `~/repos/mythic/.env` are parsed with the `python-dotenv`
+library (see `requirements.txt`) rather than a hand-written `.env` parser.

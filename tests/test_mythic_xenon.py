@@ -177,16 +177,49 @@ def test_build_payload_definition_and_create_payload(monkeypatch):
     assert inner["c2_profiles"][0]["c2_profile_parameters"]["raw_c2_config"] == "file-id-123"
 
 
-def test_multipart_upload_encoding():
+def test_multipart_upload_encoding(tmp_path, monkeypatch):
     module = _load_build_module()
-    body, content_type = module._multipart_body(
-        {"comment": "raw_c2_config"},
-        {"file": ("agent_config.json", b'{"name":"x"}', "application/json")},
+    config = tmp_path / "agent_config.json"
+    config.write_bytes(b'{"name":"x"}')
+    captured = {}
+
+    def fake_urlopen(request, timeout=None, context=None):
+        captured["request"] = request
+        return _FakeResponse({"agent_file_id": "file-id-123"})
+
+    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    file_id = module.upload_file(
+        "https://127.0.0.1:7443", "tok", config, "raw_c2_config"
     )
+    assert file_id == "file-id-123"
+    request = captured["request"]
+    assert request.full_url.endswith("/api/v1.4/task_upload_file_webhook")
+    assert request.get_header("Authorization") == "Bearer tok"
+    content_type = request.get_header("Content-type")
     assert content_type.startswith("multipart/form-data; boundary=")
+    boundary = content_type.split("boundary=", 1)[1]
+    body = request.data
+    assert f"--{boundary}".encode() in body
     assert b'name="comment"' in body
     assert b'name="file"; filename="agent_config.json"' in body
     assert b'{"name":"x"}' in body
+
+
+def test_load_dotenv_parses_env_file(tmp_path):
+    module = _load_build_module()
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        '# Mythic credentials\n'
+        'export MYTHIC_ADMIN_USER="dobin"\n'
+        "MYTHIC_ADMIN_PASSWORD='pa ss'\n"
+        'HASURA_SECRET=s3cret # trailing comment\n',
+        encoding="utf-8",
+    )
+    values = module.load_dotenv(env_file)
+    assert values["MYTHIC_ADMIN_USER"] == "dobin"
+    assert values["MYTHIC_ADMIN_PASSWORD"] == "pa ss"
+    assert values["HASURA_SECRET"] == "s3cret"
+    assert module.load_dotenv(tmp_path / "missing.env") == {}
 
 
 def test_synced_source_round_trip(tmp_path):

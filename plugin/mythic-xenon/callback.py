@@ -17,6 +17,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, TYPE_CHECKING
 
+from dotenv import dotenv_values
+
 from mutagen_ice.callbacks import register_callback
 from mutagen_ice.callbacks.base import CallbackError, CallbackIntegration
 
@@ -31,25 +33,15 @@ DEFAULT_ENV_FILE = DEFAULT_MYTHIC_DIR / ".env"
 
 
 def load_dotenv(path: str | Path) -> dict[str, str]:
-    """Parse a simple KEY=VALUE ``.env`` file without external dependencies."""
-    values: dict[str, str] = {}
+    """Parse a ``.env`` file with python-dotenv."""
     env_path = Path(path).expanduser()
     if not env_path.is_file():
-        return values
+        return {}
     try:
-        text = env_path.read_text(encoding="utf-8", errors="replace")
+        values = dotenv_values(env_path)
     except OSError:
-        return values
-    for raw in text.splitlines():
-        line = raw.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        key, value = line.split("=", 1)
-        value = value.strip()
-        if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
-            value = value[1:-1]
-        values[key.strip()] = value
-    return values
+        return {}
+    return {key: value for key, value in values.items() if value is not None}
 
 
 def _resolve_option(options: dict, key: str, env_name: str, default: str = "") -> str:

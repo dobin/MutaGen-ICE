@@ -22,7 +22,8 @@ Examples:
 
 Credentials default to ``MYTHIC_ADMIN_USER``, ``MYTHIC_ADMIN_PASSWORD`` and
 ``HASURA_SECRET`` from the environment, falling back to ``~/repos/mythic/.env``
-(override with ``--env-file`` or ``MYTHIC_ENV_FILE``).
+(override with ``--env-file`` or ``MYTHIC_ENV_FILE``). The ``.env`` file is
+parsed with ``python-dotenv`` (see ``requirements.txt``).
 """
 
 from __future__ import annotations
@@ -41,6 +42,8 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 from typing import Any, Iterator
+
+from dotenv import dotenv_values
 
 DEFAULT_BASE_URL = "https://127.0.0.1:7443"
 DEFAULT_HASURA_URL = "http://127.0.0.1:8080/v1/graphql"
@@ -83,24 +86,15 @@ query GetPayload($uuid: String!) {
 
 
 def load_dotenv(path: str | Path) -> dict[str, str]:
-    values: dict[str, str] = {}
+    """Parse a ``.env`` file with python-dotenv."""
     env_path = Path(path).expanduser()
     if not env_path.is_file():
-        return values
+        return {}
     try:
-        text = env_path.read_text(encoding="utf-8", errors="replace")
+        values = dotenv_values(env_path)
     except OSError:
-        return values
-    for raw in text.splitlines():
-        line = raw.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        key, value = line.split("=", 1)
-        value = value.strip()
-        if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
-            value = value[1:-1]
-        values[key.strip()] = value
-    return values
+        return {}
+    return {key: value for key, value in values.items() if value is not None}
 
 
 def _default_value(env_name: str, dotenv: dict[str, str], fallback: str | None = None) -> str | None:

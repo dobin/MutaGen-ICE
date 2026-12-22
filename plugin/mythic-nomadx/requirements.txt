@@ -1,0 +1,3 @@
+# Runtime dependency for the Mythic NomadX callback and build plugins.
+# callback.py and build_mythic_payload.py parse Mythic's .env with python-dotenv.
+python-dotenv==1.2.4

@@ -25,6 +25,7 @@ if str(PLUGIN_DIR.parent) not in sys.path:
 from c2_common import (  # noqa: E402
     build_command,
     callback_options,
+    default_callback_ip,
     default_config_path,
     die,
     flag_value,
@@ -56,7 +57,7 @@ def desired_listener(config: dict[str, Any]) -> dict[str, Any]:
     callback_host = str(
         flag_value(command, "--callback-host")
         or flag_value(command, "--callback-domain")
-        or "http://192.168.88.13"
+        or f"http://{default_callback_ip()}"
     )
     url = parse_url(callback_host)
     use_ssl = url["scheme"] == "https"

@@ -9,7 +9,7 @@
     "/home/dobin/repos/Mutagen-ICE/plugin/mythic-nomadx/agent_compile.py",
     "--source", ".",
     "--install-dir", "/home/dobin/repos/mythic/InstalledServices/nomadx",
-    "--callback-host", "http://192.168.88.13",
+    "--callback-host", "http://${CALLBACK_IP:-192.168.88.13}",
     "--callback-port", "80",
     "--callback-interval", "2",
     "--callback-jitter", "23",
@@ -22,16 +22,9 @@
   ],
   "exe_path": "dist/nomadx.exe",
 
-  "oracle_command": [
-    "python3", "/home/dobin/repos/detonate.py",
-    "--file", "{exe}",
-    "--server", "http://windev.lan:8080",
-    "--json"
-  ],
-
   "functionality_check": {
     "enabled": true,
-    "droppath": "C:\\rededr\\data",
+    "droppath": "${DROPPATH:-C:\\rededr\\data}",
     "runtime_s": 10,
     "timeout_s": 120,
     "require_callback": true,

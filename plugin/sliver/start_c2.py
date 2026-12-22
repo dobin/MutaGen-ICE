@@ -4,7 +4,7 @@
 Sliver restores persistent listeners from ``~/.sliver/sliver.db``. This script
 starts the server in the background (with a held-open console stdin), makes
 sure multiplayer and the operator config file exist, and ensures the HTTP
-listener described by ``build_command`` (default 192.168.88.13:8080) is
+listener described by ``build_command`` (default ``$CALLBACK_IP``:8080) is
 running. If the listener is missing it is created through ``sliver-client``.
 
 Examples:

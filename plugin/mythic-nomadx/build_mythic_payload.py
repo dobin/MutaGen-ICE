@@ -43,7 +43,17 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Iterator
 
+REPO_ROOT = Path(__file__).resolve().parents[2]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
 from dotenv import dotenv_values
+
+from mutagen_ice.env import DEFAULT_CALLBACK_IP, env_value  # noqa: E402
+
+
+def _default_callback_host() -> str:
+    return f"http://{env_value('CALLBACK_IP', DEFAULT_CALLBACK_IP)}"
 
 DEFAULT_BASE_URL = "https://127.0.0.1:7443"
 DEFAULT_HASURA_URL = "http://127.0.0.1:8080/v1/graphql"
@@ -415,7 +425,7 @@ def make_payload_definition(args: argparse.Namespace) -> dict:
         "callback_jitter": int(args.callback_jitter),
         "headers": headers,
         "AESPSK": args.aespsk,
-        "callback_host": args.callback_host,
+        "callback_host": args.callback_host or _default_callback_host(),
         "get_uri": args.get_uri.lstrip("/") if args.get_uri else args.get_uri,
         "post_uri": args.post_uri.lstrip("/") if args.post_uri else args.post_uri,
         "query_path_name": args.query_path_name,
@@ -467,8 +477,8 @@ def build_parser() -> argparse.ArgumentParser:
     # HTTP C2 profile parameters.
     parser.add_argument(
         "--callback-host", "--callback-domain", dest="callback_host",
-        default="http://192.168.88.13",
-        help="HTTP listener callback host, scheme://host without port (default: %(default)s)",
+        default=None,
+        help="HTTP listener callback host, scheme://host without port (default: http://$CALLBACK_IP)",
     )
     parser.add_argument("--callback-port", type=int, default=80, help="HTTP listener port (default: %(default)s)")
     parser.add_argument("--callback-interval", type=int, default=10)
@@ -620,7 +630,7 @@ def run_build(args: argparse.Namespace) -> int:
 
             print(
                 "[*] Submitting NomadX payload build request "
-                f"(http profile {args.callback_host}:{args.callback_port})"
+                f"(http profile {args.callback_host or _default_callback_host()}:{args.callback_port})"
             )
             payload_uuid = create_payload(
                 base_url,

@@ -11,5 +11,6 @@ dist/
 
 # tooling
 .venv/
+.env
 .pytest_cache/
 uv.lock

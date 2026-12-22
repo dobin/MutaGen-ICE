@@ -4,6 +4,8 @@ import json
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .env import default_oracle_command, expand_env, load_env
+
 
 @dataclass
 class CallbackConfig:
@@ -427,6 +429,10 @@ def load_config(path: str | Path) -> Config:
     path = resolve_config_path(path)
     raw = json.loads(path.read_text(encoding="utf-8"))
     base = path.parent
+    env = load_env(base)
+    raw = expand_env(raw, env)
+    if "oracle_command" not in raw:
+        raw["oracle_command"] = expand_env(default_oracle_command(env), env)
 
     def resolve(p: str) -> Path:
         q = Path(p)

@@ -167,7 +167,12 @@ the best commit is unchanged and the loop tries a new hypothesis from the same b
 - `source_path` / `repo_path` — original project and working copy. Omit
   `source_path` to work directly on an existing git repo at `repo_path` (no copy).
 - `build_command`, `test_command`, `exe_path` — how to build and verify.
-- `oracle_command` — the detonation harness (the source of truth).
+- `oracle_command` — the detonation harness (the source of truth). Optional: if
+  omitted, it is derived from the shared `.env` (`DETONATE_PY`,
+  `DETONATOR_SERVER`, or `MUTAGEN_ORACLE_COMMAND`).
+- Shared `.env` — lab-wide values (`CALLBACK_IP`, `DROPPATH`, ...) expanded in
+  configs via `${VAR}` / `${VAR:-default}`; plugin-specific settings stay in
+  each plugin's config.
 - `functionality_check` — optional post-build execution + callback gate
   (`enabled`, `command`, `droppath`, `timeout_s`, `require_callback`, `callback: {type, ...}`).
 - `c2_scenarios` — optional post-`run` C2 scenarios against the

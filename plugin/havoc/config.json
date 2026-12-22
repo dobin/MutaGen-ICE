@@ -19,16 +19,9 @@
   ],
   "exe_path": "dist/demon.x64.exe",
 
-  "oracle_command": [
-    "python3", "/home/dobin/repos/detonate.py",
-    "--file", "{exe}",
-    "--server", "http://windev.lan:8080",
-    "--json"
-  ],
-
   "functionality_check": {
     "enabled": true,
-    "droppath": "C:\\rededr\\data",
+    "droppath": "${DROPPATH:-C:\\rededr\\data}",
     "runtime_s": 10,
     "timeout_s": 120,
     "require_callback": true,

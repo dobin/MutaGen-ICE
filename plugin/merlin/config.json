@@ -9,23 +9,16 @@
     "/home/dobin/repos/Mutagen-ICE/plugin/merlin/agent_compile.py",
     "--root", ".",
     "--proto", "h2c",
-    "--url", "http://192.168.88.13:8443/",
+    "--url", "http://${CALLBACK_IP:-192.168.88.13}:8443/",
     "--psk", "notmerlin",
     "--sleep", "1s",
     "--out", "bin/merlinAgent-Windows-x64.exe"
   ],
   "exe_path": "bin/merlinAgent-Windows-x64.exe",
 
-  "oracle_command": [
-    "python3", "/home/dobin/repos/detonate.py",
-    "--file", "{exe}",
-    "--server", "http://windev.lan:8080",
-    "--json"
-  ],
-
   "functionality_check": {
     "enabled": true,
-    "droppath": "C:\\rededr\\data",
+    "droppath": "${DROPPATH:-C:\\rededr\\data}",
     "runtime_s": 10,
     "timeout_s": 120,
     "require_callback": true,

@@ -11,7 +11,7 @@
     "--root", ".",
     "--config", "/home/dobin/.sliver-client/configs/mutagen.cfg",
     "--assets-dir", "/home/dobin/repos/sliver/server/assets/fs",
-    "--http", "192.168.88.13:8080?force-http=true",
+    "--http", "${CALLBACK_IP:-192.168.88.13}:8080?force-http=true",
     "--os", "windows",
     "--arch", "amd64",
     "--seconds", "5",
@@ -20,16 +20,9 @@
   ],
   "exe_path": "dist/beacon.exe",
 
-  "oracle_command": [
-    "python3", "/home/dobin/repos/detonate.py",
-    "--file", "{exe}",
-    "--server", "http://windev.lan:8080",
-    "--json"
-  ],
-
   "functionality_check": {
     "enabled": true,
-    "droppath": "C:\\rededr\\data",
+    "droppath": "${DROPPATH:-C:\\rededr\\data}",
     "runtime_s": 10,
     "timeout_s": 120,
     "require_callback": true,

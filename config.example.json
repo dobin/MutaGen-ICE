@@ -2,13 +2,12 @@
   "project_id": "example",
   "repo_path": "../target-repo",
   "exe_path": "build/app",
-  "oracle_command": ["python", "C:/Users/dobin/source/DetonatorAgent/detonate.py", "--file", "{exe}", "--server", "http://localhost:8080", "--json"],
   "build_command": ["make", "-j8"],
   "test_command": ["make", "test"],
 
   "functionality_check": {
     "enabled": false,
-    "droppath": "C:\\rededr\\data",
+    "droppath": "${DROPPATH:-C:\\rededr\\data}",
     "timeout_s": 120,
     "require_callback": true,
     "callback": {

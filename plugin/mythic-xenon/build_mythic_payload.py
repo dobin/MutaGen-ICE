@@ -45,8 +45,18 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Iterator
 
+REPO_ROOT = Path(__file__).resolve().parents[2]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
 from dotenv import dotenv_values
 from urllib3.filepost import encode_multipart_formdata
+
+from mutagen_ice.env import DEFAULT_CALLBACK_IP, env_value  # noqa: E402
+
+
+def _default_callback_domain() -> str:
+    return f"http://{env_value('CALLBACK_IP', DEFAULT_CALLBACK_IP)}:82"
 
 DEFAULT_BASE_URL = "https://127.0.0.1:7443"
 DEFAULT_HASURA_URL = "http://127.0.0.1:8080/v1/graphql"
@@ -408,7 +418,7 @@ def make_payload_definition(args: argparse.Namespace) -> dict:
         "description": args.description,
         "commands": commands,
         "build_parameters": build_parameters,
-        "callback_domains": args.callback_domains or ["http://192.168.88.13:82"],
+        "callback_domains": args.callback_domains or [_default_callback_domain()],
         "domain_rotation": args.domain_rotation,
         "failover_threshold": args.failover_threshold,
         "encrypted_exchange_check": True,

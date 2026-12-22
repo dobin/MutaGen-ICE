@@ -2,7 +2,7 @@
 """Start and configure a Havoc teamserver for plugin/havoc/config.json.
 
 Starts the teamserver in the background, then uses Havoc's WebSocket API to
-ensure an online HTTP listener (default: ``testing`` on 192.168.88.13:80,
+ensure an online HTTP listener (default: ``testing`` on ``$CALLBACK_IP``:80,
 matching the plugin README and config.json) exists.
 
 Examples:
@@ -31,6 +31,7 @@ from c2_common import (  # noqa: E402
     ManagedProcess,
     build_command,
     callback_options,
+    default_callback_ip,
     default_config_path,
     die,
     flag_value,
@@ -65,7 +66,6 @@ DEFAULT_PATH = "/havoc/"
 DEFAULT_USERNAME = "5pider"
 DEFAULT_PASSWORD = "password1234"
 DEFAULT_LISTENER_NAME = "testing"
-DEFAULT_LISTENER_HOST = "192.168.88.13"
 DEFAULT_LISTENER_PORT = 80
 DEFAULT_USER_AGENT = (
     "Mozilla/5.0 (Windows NT 6.1; WOW64) AppleWebKit/537.36 "
@@ -223,7 +223,7 @@ def wait_for_listener_response(
 def main(argv: list[str] | None = None) -> int:
     parser = make_arg_parser(__doc__ or "")
     parser.add_argument("--listener", default=None, help="Havoc listener name (default: build --listener or testing)")
-    parser.add_argument("--lhost", default=None, help="listener callback host (default: 192.168.88.13)")
+    parser.add_argument("--lhost", default=None, help="listener callback host (default: CALLBACK_IP from .env)")
     parser.add_argument("--lport", type=int, default=None, help="listener port (default: 80)")
     parser.add_argument("--bind-host", default="0.0.0.0", help="listener bind address for newly created listeners (default: %(default)s)")
     parser.add_argument("--sudo", action="store_true", help="run the teamserver through sudo (Havoc usually needs root for port 80/data files)")
@@ -242,7 +242,7 @@ def main(argv: list[str] | None = None) -> int:
 
     command = build_command(config)
     listener_name = args.listener or flag_value(command, "--listener") or DEFAULT_LISTENER_NAME
-    listener_host = args.lhost or os.environ.get("HAVOC_LISTENER_HOST") or DEFAULT_LISTENER_HOST
+    listener_host = args.lhost or os.environ.get("HAVOC_LISTENER_HOST") or default_callback_ip()
     listener_port = args.lport or int(os.environ.get("HAVOC_LISTENER_PORT", DEFAULT_LISTENER_PORT))
 
     if args.status:

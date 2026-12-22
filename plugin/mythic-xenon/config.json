@@ -8,7 +8,7 @@
   "build_command": [
     "/home/dobin/repos/Mutagen-ICE/plugin/mythic-xenon/agent_compile.py",
     "--config", "/home/dobin/Downloads/agent_config.json",
-    "--callback-domain", "http://192.168.88.13:82",
+    "--callback-domain", "http://${CALLBACK_IP:-192.168.88.13}:82",
     "--source", ".",
     "--install-dir", "/home/dobin/repos/mythic/InstalledServices/xenon/xenon/agent_code",
     "--out", "dist/xenon_httpx.exe",
@@ -16,16 +16,9 @@
   ],
   "exe_path": "dist/xenon_httpx.exe",
 
-  "oracle_command": [
-    "python3", "/home/dobin/repos/detonate.py",
-    "--file", "{exe}",
-    "--server", "http://windev.lan:8080",
-    "--json"
-  ],
-
   "functionality_check": {
     "enabled": true,
-    "droppath": "C:\\rededr\\data",
+    "droppath": "${DROPPATH:-C:\\rededr\\data}",
     "runtime_s": 10,
     "timeout_s": 120,
     "require_callback": true,

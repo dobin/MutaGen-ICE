@@ -33,6 +33,7 @@ from c2_common import (  # noqa: E402
     ManagedProcess,
     build_command,
     callback_options,
+    default_callback_ip,
     default_config_path,
     die,
     flag_value,
@@ -228,7 +229,8 @@ def desired_listener(config: dict[str, Any]) -> dict[str, Any]:
     protocol = (flag_value(command, "--proto", DEFAULT_PROTOCOL) or DEFAULT_PROTOCOL).lower()
     if protocol != "h2c":
         die(f"only the Merlin H2C listener is supported by this plugin (build_command uses --proto {protocol})")
-    url_value = flag_value(command, "--url", "http://192.168.88.13:8443/") or "http://192.168.88.13:8443/"
+    default_url = f"http://{default_callback_ip()}:8443/"
+    url_value = flag_value(command, "--url", default_url) or default_url
     try:
         url = parse_url(url_value)
     except ValueError as exc:

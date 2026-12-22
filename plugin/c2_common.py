@@ -23,6 +23,22 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Callable
 
+REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from mutagen_ice.env import (  # noqa: E402
+    DEFAULT_CALLBACK_IP,
+    env_value,
+    expand_env,
+    load_env,
+)
+
+
+def default_callback_ip() -> str:
+    """Shared lab callback IP from ``.env`` (``CALLBACK_IP``)."""
+    return str(env_value("CALLBACK_IP", DEFAULT_CALLBACK_IP))
+
 
 def info(message: str) -> None:
     print(message, file=sys.stderr, flush=True)
@@ -69,6 +85,10 @@ def load_config(path: str | Path) -> dict[str, Any]:
         die(f"failed to read config {config_path}: {exc}")
     if not isinstance(data, dict):
         die(f"config {config_path} must contain a JSON object")
+    try:
+        data = expand_env(data, load_env(config_path.parent))
+    except ValueError as exc:
+        die(f"failed to expand config {config_path}: {exc}")
     return data
 
 

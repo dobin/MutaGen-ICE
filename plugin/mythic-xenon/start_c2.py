@@ -3,7 +3,7 @@
 
 Ensures Mythic's core containers, the ``httpx`` C2 profile and the Xenon payload
 service are running, and that the ``httpx`` profile has a listener matching the
-callback domain in ``build_command`` (default http://192.168.88.13:82).
+callback domain in ``build_command`` (default http://$CALLBACK_IP:82).
 
 Examples:
     python plugin/mythic-xenon/start_c2.py
@@ -25,6 +25,7 @@ if str(PLUGIN_DIR.parent) not in sys.path:
 from c2_common import (  # noqa: E402
     build_command,
     callback_options,
+    default_callback_ip,
     default_config_path,
     die,
     flag_value,
@@ -52,7 +53,10 @@ AGENT_SERVICE = "xenon"
 
 def desired_listener(config: dict[str, Any]) -> dict[str, Any]:
     command = build_command(config)
-    callback_domain = str(flag_value(command, "--callback-domain") or "http://192.168.88.13:82")
+    callback_domain = str(
+        flag_value(command, "--callback-domain")
+        or f"http://{default_callback_ip()}:82"
+    )
     url = parse_url(callback_domain)
     use_ssl = url["scheme"] == "https"
     port = url["port"] or (443 if use_ssl else 80)

@@ -84,21 +84,12 @@ We now have a `plugin/c2/config.json`.
 
 ## Run it
 
-Initialize the project with the `plugin/c2/config.json`. 
-
 Make sure to start the C2, and configure the listeners. Each plugin has a
 `start_c2.py` helper that starts the server in the background and ensures the
-listener/configuration matches that plugin's `config.json`, for example:
-
-```
-python plugin/havoc/start_c2.py
-python plugin/metasploit/start_c2.py
-python plugin/metasploit/start_c2.py --config plugin/metasploit/config_staged.json
-```
-
+listener/configuration matches that plugin's `config.json`. 
 Use `--status` to inspect and `--stop` to stop a server started by the script.
 
-Initialize the project. This will also show if it works:
+Initialize the project with the `plugin/c2/config.json`. This will also show if it works:
 
 ```
 python -m mutagen_ice.cli init plugin/c2/config.json
@@ -117,6 +108,49 @@ It will exit once it achieved its goal with the working source in git.
 See [Details](#details) for configuration options, oracle output format, project management and where state is stored.
 
 After a successful `init` the project is also registered by `project_id`, so later commands can use the project name instead of the config file.
+
+
+## Scenarios
+
+Once `run` finishes with a undetected file, you can test scenarios.
+Scenarios are commands sent to the C2 beacon after it connects back to the C2 server, to instruct it
+to perofrm post-exploitation instructions.
+
+The scenarios configured in the `config.json` per plugin: 
+
+```
+"scenarios": [
+  {
+    "name": "local_program_execution",
+    "description": "Execute tasklist.exe through the Meterpreter session using execute",
+    "commands": [
+      "execute -f tasklist.exe"
+    ],
+    "expect_contains": ["Process", "created."],
+  },
+  {
+    "name": "shell",
+    "description": "Execute tasklist.exe through the Meterpreter shell",
+    "commands": [
+      "shell tasklist.exe"
+    ],
+    "expect_contains": ["Image Name", "tasklist.exe"],
+  },
+  {
+    "name": "migrate",
+    "description": "Migrate Meterpreter into StartMenuExperienceHost.exe",
+    "commands": [
+      "migrate StartMenuExperienceHost.exe"
+    ],
+    "expect_contains": ["Migration completed successfully"],
+  }
+```
+
+To execute a scenario, make sure `run` finished and produced a clean result. Then:
+
+```
+$ python3 -m mutagen_ice.cli scenario plugin/c2/config.json --scenario migrate
+```
 
 
 ## Inspection

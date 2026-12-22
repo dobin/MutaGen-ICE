@@ -25,7 +25,8 @@
   "c2_scenarios": {
     "enabled": false,
     "runtime_s": 60,
-    "timeout_s": 180,
+    "timeout_s": "${DETONATE_TIMEOUT_S:-900}",
+    "callback_timeout_s": "${DETONATE_TIMEOUT_S:-900}",
     "scenarios": [
       {
         "name": "start_program",

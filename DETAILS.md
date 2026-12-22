@@ -13,8 +13,8 @@ Configure scenarios in `config.json` under `c2_scenarios`. Detonation settings (
 "c2_scenarios": {
   "enabled": true,
   "runtime_s": 60,
-  "timeout_s": 180,
-  "callback_timeout_s": 60,
+  "timeout_s": 900,
+  "callback_timeout_s": 900,
   "scenarios": [
     {
       "name": "start_program",
@@ -46,7 +46,7 @@ In `config.json`, `source_path` is your original project and `init` copies it to
 
 ### Shared `.env`
 
-Copy `.env.example` to `.env` in the repository root (or point `MUTAGEN_ENV_FILE` at another file). Shared lab values live there: `DETONATE_PY`, `DETONATOR_SERVER`, `CALLBACK_IP`, `DROPPATH`, plus any other non-plugin-specific variables you want. Process environment variables take precedence over `.env`. Config JSON strings are expanded recursively with `${VAR}` or `${VAR:-default}` before parsing, so plugin configs can use e.g. `"${CALLBACK_IP}:8080"` and `"${DROPPATH:-C:\\rededr\\data}"`. Plugin-specific settings (credentials, C2 paths, RPC ports, etc.) stay in the plugin's `config.json`. A config can still set its own `oracle_command` to override the shared default.
+Copy `.env.example` to `.env` in the repository root (or point `MUTAGEN_ENV_FILE` at another file). Shared lab values live there: `DETONATE_PY`, `DETONATOR_SERVER`, `CALLBACK_IP`, `DROPPATH`, `DETONATE_TIMEOUT_S` (default `900` seconds; C2 scenario `detonate.py` calls can take up to 12 minutes; functionality checks keep their short 120s timeout), plus any other non-plugin-specific variables you want. Process environment variables take precedence over `.env`. Config JSON strings are expanded recursively with `${VAR}` or `${VAR:-default}` before parsing, so plugin configs can use e.g. `"${CALLBACK_IP}:8080"` and `"${DROPPATH:-C:\\rededr\\data}"`. Plugin-specific settings (credentials, C2 paths, RPC ports, etc.) stay in the plugin's `config.json`. A config can still set its own `oracle_command` to override the shared default.
 
 Existing registered projects under `projects/<project_id>/config.json` keep the config copied at `init` time. If such a config still contains a hardcoded `oracle_command` or literal IP/drop-path values, re-run `init` for that project (or update its registered config) so it picks up the shared `.env` values.
 

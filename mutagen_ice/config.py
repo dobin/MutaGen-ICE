@@ -61,7 +61,7 @@ class C2ScenariosConfig:
     command: list[str] | None = None  # detonation command; None derives from oracle_command
     droppath: str | None = None
     runtime_s: int | None = None
-    timeout_s: int = 180
+    timeout_s: int = 900
     callback_timeout_s: float | None = None
     callback: CallbackConfig | None = None
 
@@ -368,7 +368,7 @@ def parse_c2_scenarios(
     else:
         runtime_s = 60  # keep the beacon alive long enough to run the scenarios
 
-    timeout_s = int(raw.get("timeout_s", 180))
+    timeout_s = int(raw.get("timeout_s", 900))
     if timeout_s <= 0:
         raise ValueError("c2_scenarios.timeout_s must be positive")
     cb_timeout = raw.get("callback_timeout_s")

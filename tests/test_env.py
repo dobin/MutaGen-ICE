@@ -141,3 +141,4 @@ def test_plugin_configs_use_shared_env(monkeypatch):
         cfg = load_config(resolve_config_path(repo_root / "plugin" / name / "config.json"))
         assert cfg.oracle_command[cfg.oracle_command.index("--server") + 1] == "http://oracle:9999"
         assert cfg.functionality_check.droppath == r"D:\custom-drop"
+        assert cfg.functionality_check.timeout_s == 120

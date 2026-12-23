@@ -6,6 +6,21 @@ from pathlib import Path
 
 from .env import default_oracle_command, expand_env, load_env
 
+# detonate.py handles the actual execution duration via --runtime. Python-side
+# timeouts are only hang guards: allow a fixed startup/upload margin on top of
+# runtime_s instead of a large arbitrary wait.
+DETONATION_STARTUP_MARGIN_S = 30
+DEFAULT_FUNCTIONALITY_RUNTIME_S = 10
+DEFAULT_SCENARIO_RUNTIME_S = 60
+
+
+def derive_detonation_timeout_s(
+    runtime_s: int | None,
+    default_runtime_s: int = DEFAULT_FUNCTIONALITY_RUNTIME_S,
+) -> int:
+    runtime = default_runtime_s if runtime_s is None else int(runtime_s)
+    return max(30, runtime + DETONATION_STARTUP_MARGIN_S)
+
 
 @dataclass
 class CallbackConfig:
@@ -30,7 +45,7 @@ class FunctionalityCheckConfig:
     command: list[str] | None = None  # None: derive from oracle_command + droppath/runtime_s
     droppath: str | None = None  # e.g. C:\rededr\data (whitelisted drop directory)
     runtime_s: int | None = None  # override detonate.py --runtime
-    timeout_s: int = 120
+    timeout_s: int | None = None  # optional hang-guard override; default: runtime_s + 30s
     require_callback: bool | None = None  # default: true when callback is configured
     callback: CallbackConfig | None = None
 
@@ -61,8 +76,8 @@ class C2ScenariosConfig:
     command: list[str] | None = None  # detonation command; None derives from oracle_command
     droppath: str | None = None
     runtime_s: int | None = None
-    timeout_s: int = 900
-    callback_timeout_s: float | None = None
+    timeout_s: int | None = None  # optional total process deadline; default: runtime_s + 30s
+    callback_timeout_s: float | None = None  # optional early cap for waiting for callback
     callback: CallbackConfig | None = None
 
 
@@ -208,6 +223,10 @@ def parse_functionality_check(raw) -> FunctionalityCheckConfig | None:
         droppath = str(droppath)
     runtime_raw = raw.get("runtime_s", raw.get("runtime"))
     runtime_s = int(runtime_raw) if runtime_raw is not None else None
+    timeout_raw = raw.get("timeout_s")
+    timeout_s = int(timeout_raw) if timeout_raw is not None else None
+    if timeout_s is not None and timeout_s <= 0:
+        raise ValueError("functionality_check.timeout_s must be positive")
 
     require = raw.get("require_callback")
     if require is None:
@@ -222,7 +241,7 @@ def parse_functionality_check(raw) -> FunctionalityCheckConfig | None:
         command=command,
         droppath=droppath,
         runtime_s=runtime_s,
-        timeout_s=int(raw.get("timeout_s", 120)),
+        timeout_s=timeout_s,
         require_callback=require,
         callback=callback,
     )
@@ -368,16 +387,15 @@ def parse_c2_scenarios(
     else:
         runtime_s = 60  # keep the beacon alive long enough to run the scenarios
 
-    timeout_s = int(raw.get("timeout_s", 900))
-    if timeout_s <= 0:
+    timeout_raw = raw.get("timeout_s")
+    timeout_s = int(timeout_raw) if timeout_raw is not None else None
+    if timeout_s is not None and timeout_s <= 0:
         raise ValueError("c2_scenarios.timeout_s must be positive")
     cb_timeout = raw.get("callback_timeout_s")
     if cb_timeout is not None:
         cb_timeout = float(cb_timeout)
         if cb_timeout <= 0:
             raise ValueError("c2_scenarios.callback_timeout_s must be positive")
-    elif callback is not None:
-        cb_timeout = callback.timeout_s
 
     if callback is None:
         raise ValueError(

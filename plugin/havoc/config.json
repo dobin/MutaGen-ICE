@@ -23,7 +23,6 @@
     "enabled": true,
     "droppath": "${DROPPATH:-C:\\rededr\\data}",
     "runtime_s": 10,
-    "timeout_s": 120,
     "require_callback": true,
     "callback": {
       "type": "havoc",
@@ -53,8 +52,6 @@
   "c2_scenarios": {
     "enabled": true,
     "runtime_s": 60,
-    "timeout_s": "${DETONATE_TIMEOUT_S:-900}",
-    "callback_timeout_s": "${DETONATE_TIMEOUT_S:-900}",
     "scenarios": [
       {
         "name": "local_program_execution",

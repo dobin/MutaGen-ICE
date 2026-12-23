@@ -8,7 +8,6 @@
   "functionality_check": {
     "enabled": false,
     "droppath": "${DROPPATH:-C:\\rededr\\data}",
-    "timeout_s": 120,
     "require_callback": true,
     "callback": {
       "type": "adaptixc2",
@@ -25,8 +24,6 @@
   "c2_scenarios": {
     "enabled": false,
     "runtime_s": 60,
-    "timeout_s": "${DETONATE_TIMEOUT_S:-900}",
-    "callback_timeout_s": "${DETONATE_TIMEOUT_S:-900}",
     "scenarios": [
       {
         "name": "start_program",

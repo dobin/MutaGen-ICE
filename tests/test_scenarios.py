@@ -113,7 +113,8 @@ def test_parse_c2_scenarios_and_validation():
     assert cfg.droppath == r"C:\rededr\data"
     assert cfg.runtime_s == 15
     assert cfg.callback is check.callback
-    assert cfg.callback_timeout_s == 12
+    assert cfg.timeout_s is None
+    assert cfg.callback_timeout_s is None
     assert [t.name for t in cfg.scenarios] == ["start_program", "process_injection"]
     assert cfg.scenarios[0].commands == ["shell notepad.exe"]
     assert cfg.scenarios[1].commands == ["inject 42"]
@@ -150,6 +151,56 @@ def test_parse_c2_scenarios_and_validation():
             fallback=check,
         )
 
+
+
+def test_runner_derives_detonation_timeout_from_runtime(tmp_path):
+    cfg = C2ScenariosConfig(
+        callback=CallbackConfig(type="fake"),
+        runtime_s=60,
+    )
+    runner = ScenarioRunner(
+        cfg, [], tmp_path / "artifacts", exe_path=None, client=_FakeClient()
+    )
+    assert runner.detonation_timeout_s == 90
+    assert runner.callback_timeout_s is None
+
+    late_cfg = C2ScenariosConfig(
+        callback=CallbackConfig(type="fake"),
+        runtime_s=120,
+    )
+    late_runner = ScenarioRunner(
+        late_cfg, [], tmp_path / "artifacts", exe_path=None, client=_FakeClient()
+    )
+    assert late_runner.detonation_timeout_s == 150
+
+
+def test_runner_enforces_total_detonation_deadline_from_launch(tmp_path):
+    workdir = tmp_path / "wt"
+    workdir.mkdir()
+    script = tmp_path / "slow_detonate.py"
+    script.write_text(
+        "import json, time\n"
+        "print(json.dumps({'status': 'ok', 'executionStarted': True, "
+        "'detected': False, 'alerts': []}), flush=True)\n"
+        "time.sleep(30)\n",
+        encoding="utf-8",
+    )
+    cfg = C2ScenariosConfig(
+        command=[sys.executable, str(script)],
+        timeout_s=1,
+        callback=CallbackConfig(type="fake"),
+    )
+    client = _FakeClient([{"ok": True, "output": "Image Name PID\ntasklist.exe 1"}])
+    runner = ScenarioRunner(
+        cfg, [], tmp_path / "artifacts", exe_path=None, client=client
+    )
+    summary = runner.run(
+        "deadbeef",
+        workdir,
+        [C2Scenario(name="x", commands=["shell tasklist.exe"], expect_contains=["Image Name"])],
+    )
+    assert summary["ok"] is False
+    assert "timed out after 1s" in summary["error"]
 
 def test_load_config_parses_c2_scenarios(tmp_path):
     cfg_file = tmp_path / "config.json"

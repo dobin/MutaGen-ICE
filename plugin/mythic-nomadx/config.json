@@ -26,7 +26,6 @@
     "enabled": true,
     "droppath": "${DROPPATH:-C:\\rededr\\data}",
     "runtime_s": 10,
-    "timeout_s": 120,
     "require_callback": true,
     "callback": {
       "type": "mythic-nomadx",

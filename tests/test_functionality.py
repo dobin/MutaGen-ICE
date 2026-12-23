@@ -356,6 +356,27 @@ def test_parse_functionality_check_config():
         parse_functionality_check({"require_callback": True})
 
 
+
+def test_functionality_timeout_derived_from_runtime(tmp_path):
+    cfg = FunctionalityCheckConfig(
+        command=[sys.executable, "-c", _exec_ok_script()],
+        runtime_s=10,
+        require_callback=False,
+    )
+    verifier = FunctionalityVerifier(cfg, [], tmp_path / "artifacts")
+    assert verifier.timeout_s == 40
+
+    override = FunctionalityVerifier(
+        FunctionalityCheckConfig(
+            command=[sys.executable, "-c", _exec_ok_script()],
+            timeout_s=7,
+            require_callback=False,
+        ),
+        [],
+        tmp_path / "artifacts",
+    )
+    assert override.timeout_s == 7
+
 def test_load_config_parses_functionality_check(tmp_path):
     cfg_file = tmp_path / "config.json"
     cfg_file.write_text(json.dumps({

@@ -17,7 +17,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .callbacks import CallbackError, CallbackIntegration, create_callback
-from .config import FunctionalityCheckConfig
+from .config import (
+    DEFAULT_FUNCTIONALITY_RUNTIME_S,
+    FunctionalityCheckConfig,
+    derive_detonation_timeout_s,
+)
 from .oracle import _last_json_object
 from .util import format_command
 
@@ -127,6 +131,13 @@ class FunctionalityVerifier:
             if cfg.command is not None
             else derive_functionality_command(oracle_command, cfg.droppath, cfg.runtime_s)
         )
+        self.timeout_s = (
+            int(cfg.timeout_s)
+            if cfg.timeout_s is not None
+            else derive_detonation_timeout_s(
+                cfg.runtime_s, default_runtime_s=DEFAULT_FUNCTIONALITY_RUNTIME_S
+            )
+        )
         self.artifacts_dir = artifacts_dir
         self.exe_path = exe_path
         self.client = client
@@ -189,11 +200,11 @@ class FunctionalityVerifier:
                 capture_output=True,
                 text=True,
                 encoding="utf-8",
-                timeout=self.cfg.timeout_s,
+                timeout=self.timeout_s,
             )
         except subprocess.TimeoutExpired as e:
             raise FunctionalityError(
-                f"functionality check timed out after {self.cfg.timeout_s}s\n"
+                f"functionality check timed out after {self.timeout_s}s\n"
                 f"command: {format_command(cmd)}\ncwd: {workdir}"
             ) from e
         except FileNotFoundError as e:

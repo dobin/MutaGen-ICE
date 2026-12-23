@@ -13,8 +13,6 @@ Configure scenarios in `config.json` under `c2_scenarios`. Detonation settings (
 "c2_scenarios": {
   "enabled": true,
   "runtime_s": 60,
-  "timeout_s": 900,
-  "callback_timeout_s": 900,
   "scenarios": [
     {
       "name": "start_program",
@@ -34,6 +32,7 @@ Configure scenarios in `config.json` under `c2_scenarios`. Detonation settings (
 }
 ```
 
+- `runtime_s` is passed to `detonate.py --runtime`. The Python detonation process deadline defaults to `runtime_s + 30s`; the callback wait and final process wait share that deadline. `timeout_s` can override the total deadline and `callback_timeout_s` can set an optional smaller callback-wait cap. Each scenario's `timeout_s` is the per-command C2 execution timeout.
 - `commands` are C2 agent commands sent through the callback plugin's `execute_command()` (for example AdaptixC2 `/agent/command/raw`, which also polls `/agent/task/list` for the result). `wait_for_result` (default `true`) controls whether the runner waits for a completed task result.
 - `expect_contains` (every string) and `expect_regex` are checked against the complete combined command output. Command execution is only a precondition.
 - The scenario run is only successful when DetonatorAgent also reports `detected: false` / `0 alerts` after the full `runtime_s` observation window (so delayed alerts are included). A detected run fails the scenarios and exposes the alert list in the CLI output, DB summary and artifacts.
@@ -46,7 +45,7 @@ In `config.json`, `source_path` is your original project and `init` copies it to
 
 ### Shared `.env`
 
-Copy `.env.example` to `.env` in the repository root (or point `MUTAGEN_ENV_FILE` at another file). Shared lab values live there: `DETONATE_PY`, `DETONATOR_SERVER`, `CALLBACK_IP`, `DROPPATH`, `DETONATE_TIMEOUT_S` (default `900` seconds; C2 scenario `detonate.py` calls can take up to 12 minutes; functionality checks keep their short 120s timeout), plus any other non-plugin-specific variables you want. Process environment variables take precedence over `.env`. Config JSON strings are expanded recursively with `${VAR}` or `${VAR:-default}` before parsing, so plugin configs can use e.g. `"${CALLBACK_IP}:8080"` and `"${DROPPATH:-C:\\rededr\\data}"`. Plugin-specific settings (credentials, C2 paths, RPC ports, etc.) stay in the plugin's `config.json`. A config can still set its own `oracle_command` to override the shared default.
+Copy `.env.example` to `.env` in the repository root (or point `MUTAGEN_ENV_FILE` at another file). Shared lab values live there: `DETONATE_PY`, `DETONATOR_SERVER`, `CALLBACK_IP`, `DROPPATH`, plus any other non-plugin-specific variables you want. Process environment variables take precedence over `.env`. Config JSON strings are expanded recursively with `${VAR}` or `${VAR:-default}` before parsing, so plugin configs can use e.g. `"${CALLBACK_IP}:8080"` and `"${DROPPATH:-C:\\rededr\\data}"`. Plugin-specific settings (credentials, C2 paths, RPC ports, etc.) stay in the plugin's `config.json`. A config can still set its own `oracle_command` to override the shared default.
 
 Existing registered projects under `projects/<project_id>/config.json` keep the config copied at `init` time. If such a config still contains a hardcoded `oracle_command` or literal IP/drop-path values, re-run `init` for that project (or update its registered config) so it picks up the shared `.env` values.
 
@@ -61,7 +60,6 @@ Detection evasions can break the program, so `functionality_check` is an optiona
   "enabled": true,
   "droppath": "C:\\rededr\\data",
   "runtime_s": 10,
-  "timeout_s": 120,
   "require_callback": true,
   "callback": {
     "type": "adaptixc2",
@@ -76,7 +74,7 @@ Detection evasions can break the program, so `functionality_check` is an optiona
 }
 ```
 
-If `command` is omitted, it is derived from `oracle_command` with `--droppath` and `--runtime` added. For a callback check, the plugin selected by `callback.type` snapshots the active callbacks before execution and polls for a new callback ID afterwards. The built-in `adaptixc2` plugin logs in to the teamserver HTTP endpoint, reads `/agent/list`, and detects a new `a_id`. Set `"require_callback": false` to only check that the program executed (`status: "ok"` / `executionStarted: true`).
+If `command` is omitted, it is derived from `oracle_command` with `--droppath` and `--runtime` added. The Python process timeout is an error guard derived from `runtime_s + 30s` (no config needed); an explicit `timeout_s` can still override it. For a callback check, the plugin selected by `callback.type` snapshots the active callbacks before execution and polls for a new callback ID afterwards. The built-in `adaptixc2` plugin logs in to the teamserver HTTP endpoint, reads `/agent/list`, and detects a new `a_id`. Set `"require_callback": false` to only check that the program executed (`status: "ok"` / `executionStarted: true`).
 
 C2 integrations live in `plugin/<name>/`. The AdaptixC2 plugin is `plugin/adaptixc2/` and contains the callback implementation (`callback.py`), an example config (`config.json`), and the beacon build/payload tool (`agent_compile.py`). To add another C2, create `plugin/<name>/callback.py`, subclass `CallbackIntegration`, decorate it with `@register_callback`, and implement `from_config` plus `list_callbacks` (returning dicts with a unique `id` field, plus any useful summary fields). Put any C2-specific config and build tools in the same folder. Callback modules are discovered automatically; no changes to the functionality check are needed. Both the baseline and each candidate are checked; a failed candidate is rejected. If the baseline is still detected in the whitelisted drop path (typically because the AV exclusion for that path is missing or wrong), the run aborts with an error instead of retrying the same baseline. Other baseline functionality failures fail the experiment. Results are stored in the experiment DB (`functionality_result`) and shown in the history table.
 

@@ -22,7 +22,14 @@ from pathlib import Path
 from typing import Callable
 
 from .callbacks import CallbackError, CallbackIntegration, create_callback
-from .config import Config, C2Scenario, C2ScenariosConfig, snapshot_config
+from .config import (
+    DEFAULT_SCENARIO_RUNTIME_S,
+    Config,
+    C2Scenario,
+    C2ScenariosConfig,
+    derive_detonation_timeout_s,
+    snapshot_config,
+)
 from .db import Database
 from .functionality import (
     FunctionalityError,
@@ -133,10 +140,17 @@ class ScenarioRunner:
                 raise ScenarioError(f"invalid callback config: {e}") from e
         if self.client is None:
             raise ScenarioError("c2_scenarios requires a callback plugin")
-        self.callback_timeout = (
+        self.detonation_timeout_s = (
+            int(cfg.timeout_s)
+            if cfg.timeout_s is not None
+            else derive_detonation_timeout_s(
+                cfg.runtime_s, default_runtime_s=DEFAULT_SCENARIO_RUNTIME_S
+            )
+        )
+        self.callback_timeout_s = (
             float(cfg.callback_timeout_s)
             if cfg.callback_timeout_s is not None
-            else float(getattr(self.client, "timeout_s", 30.0))
+            else None
         )
 
     def _callback_label(self) -> str:
@@ -271,6 +285,11 @@ class ScenarioRunner:
         log.info("scenarios: launching %s ...", commit[:10])
         callback_info: dict | None = None
         results: list[ScenarioResult] = []
+        launch_started = time.monotonic()
+        deadline = launch_started + self.detonation_timeout_s
+        callback_deadline = deadline
+        if self.callback_timeout_s is not None:
+            callback_deadline = min(deadline, launch_started + self.callback_timeout_s)
         with log_path.open("w", encoding="utf-8") as log_file:
             try:
                 proc = subprocess.Popen(
@@ -291,7 +310,7 @@ class ScenarioRunner:
 
             try:
                 try:
-                    callback_info = self._wait_for_callback(proc, before_ids)
+                    callback_info = self._wait_for_callback(proc, before_ids, callback_deadline)
                 except CallbackError as e:
                     raise ScenarioError(
                         f"{self._callback_label()} callback check failed: {e}"
@@ -310,9 +329,14 @@ class ScenarioRunner:
                     self._finalize_artifact(log_path, raw)
                     detail = self._detonation_detail(raw)
                     suffix = f"\n{detail}" if detail else ""
+                    callback_limit = (
+                        self.callback_timeout_s
+                        if self.callback_timeout_s is not None
+                        else float(self.detonation_timeout_s)
+                    )
                     raise ScenarioError(
                         "program did not produce a new "
-                        f"{self._callback_label()} within {self.callback_timeout:g}s "
+                        f"{self._callback_label()} within {callback_limit:g}s "
                         f"(artifact: {raw}){suffix}"
                     )
                 callback_id = str(callback_info.get("id", ""))
@@ -330,7 +354,7 @@ class ScenarioRunner:
                     )
                     results.append(result)
 
-                detonation_error = self._wait_detonation(proc, log_path, raw)
+                detonation_error = self._wait_detonation(proc, log_path, raw, deadline)
                 detonation = self._parse_detonation(raw, log_path)
                 if detonation_error is None and isinstance(detonation, dict):
                     if detonation.get("status") == "error":
@@ -422,10 +446,9 @@ class ScenarioRunner:
         return summary
 
     def _wait_for_callback(
-        self, proc: subprocess.Popen, before_ids: set[str]
+        self, proc: subprocess.Popen, before_ids: set[str], deadline: float
     ) -> dict | None:
         """Wait for a callback while also noticing an early detonation failure."""
-        deadline = time.monotonic() + self.callback_timeout
         poll = float(getattr(self.client, "poll_interval_s", 0.5))
         while True:
             if proc.poll() is not None:
@@ -478,13 +501,19 @@ class ScenarioRunner:
             except Exception:
                 pass
 
-    def _wait_detonation(self, proc: subprocess.Popen, log_path: Path, raw: Path) -> str | None:
+    def _wait_detonation(
+        self, proc: subprocess.Popen, log_path: Path, raw: Path, deadline: float
+    ) -> str | None:
+        remaining = max(deadline - time.monotonic(), 0.0)
         try:
-            returncode = proc.wait(timeout=self.cfg.timeout_s)
+            returncode = proc.wait(timeout=remaining)
         except subprocess.TimeoutExpired:
             self._stop_process(proc, graceful=True)
             self._finalize_artifact(log_path, raw)
-            return f"detonation command timed out after {self.cfg.timeout_s}s (artifact: {raw})"
+            return (
+                f"detonation command timed out after {self.detonation_timeout_s}s "
+                f"(artifact: {raw})"
+            )
         self._finalize_artifact(log_path, raw)
         if returncode != 0:
             text = raw.read_text(encoding="utf-8", errors="replace") if raw.exists() else ""

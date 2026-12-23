@@ -9,7 +9,7 @@ best commit -> oracle (exploration) -> analyst hypothesis -> implementer in git 
 
 This is optimized for Defender/MDE. It works with basically all other EDRs (with DetonatorAgent support). 
 
-Available plugins:
+Available C2 integration plugins:
 * AdaptixC2
 * Havoc
 * Mythic with Xenon
@@ -20,6 +20,8 @@ Available plugins:
 * Merlin
 
 Results: [overview.md](https://github.com/dobin/MutaGen-ICE/blob/master/artefacts/overview.md). 
+
+How this works: [ARCH.md](https://github.com/dobin/MutaGen-ICE/blob/master/artefacts/ARCH.md). 
 
 
 ## Requirements

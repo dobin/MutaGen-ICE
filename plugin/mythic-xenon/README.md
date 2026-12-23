@@ -10,16 +10,16 @@ the **httpx** C2 profile.
 | `callback.py` | `mythic-xenon` / `mythic` callback plugin: queries Mythic's Hasura GraphQL API and detects new callbacks/sessions for `functionality_check`, and runs Xenon scenario commands through Mythic tasking for `c2_scenarios`. |
 | `build_mythic_payload.py` | Builds a Xenon (httpx) payload through the Mythic REST/GraphQL API, polls until the build finishes, and optionally downloads the resulting exe/dll/shellcode. |
 | `agent_compile.py` | Entry-point wrapper around `build_mythic_payload.py` (same role as AdaptixC2's `agent_compile.py`). |
-| `requirements.txt` | Third-party Python dependencies for `callback.py` and `build_mythic_payload.py` (`python-dotenv`, `urllib3`). |
+| `requirements.txt` | Third-party Python dependencies for `callback.py` and `build_mythic_payload.py` (`python-dotenv`, `requests`). |
 | `config.json` | Example MutaGen-ICE project config using the running Mythic/Xenon install. |
 | `interfacing.md` | Notes about the Mythic API endpoints used. |
 
 ## Python dependencies
 
 The callback plugin and build tool parse Mythic's `.env` file with
-`python-dotenv`, and the build tool encodes the multipart agent config upload
-with `urllib3` instead of hand-written parsers/encoders. Install its
-requirements into the repository virtual environment:
+`python-dotenv`, and send multipart form uploads with `requests` instead of
+hand-written parsers/encoders. Install its requirements into the repository
+virtual environment:
 
 ```bash
 uv pip install --python .venv/bin/python -r plugin/mythic-xenon/requirements.txt
@@ -73,6 +73,9 @@ plugin/mythic-xenon/agent_compile.py \
 
 Use `--keep-source` to leave the synced source in place instead of restoring
 it. When `--source` is omitted, the existing Mythic service source is used.
+When `--commands` is omitted, the builder defaults to
+`shell,spawnto,inject_shellcode` so the example scenarios are included in the
+agent.
 
 ## Starting the C2 server
 
@@ -136,7 +139,7 @@ DetonatorAgent reports no EDR alerts during the full scenario runtime.
 
 ### Inject (`inject`)
 
-1. `spawnto svchost.exe` — sets Xenon's spawn-to process used by `inject_shellcode`.
+1. `spawnto StartMenuExperience.exe` — sets Xenon's spawn-to process used by `inject_shellcode`.
 2. `inject /home/dobin/repos/Mutagen-ICE/data/shellcodes/print_message.bin` —
    uploads the shared `print_message` shellcode and injects it through Xenon's
    `inject_shellcode` command.
@@ -149,7 +152,7 @@ no EDR alerts during the full scenario runtime.
 `config.json` uses:
 - source: `/home/dobin/repos/mythic/InstalledServices/xenon/xenon/agent_code`
 - work tree (isolated from other projects): `.mutagen/mythic-xenon/`
-- build: `plugin/mythic-xenon/agent_compile.py` with `--source .`
+- build: `plugin/mythic-xenon/agent_compile.py` with `--source .` and `--commands shell,spawnto,inject_shellcode` (Xenon only compiles selected commands; `inject_shellcode` pulls in its `inline_execute` dependency automatically)
 - output: `dist/xenon_httpx.exe`
 - callback detection: `type: "mythic-xenon"`, `payload_type: "xenon"`
 - scenarios: `local_program_execution` (`shell`) and `inject` (`spawnto` + `inject_shellcode`)

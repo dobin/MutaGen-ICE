@@ -1,5 +1,5 @@
 # Runtime dependencies for the Mythic Xenon callback and build plugins.
 # callback.py and build_mythic_payload.py parse Mythic's .env with python-dotenv.
 python-dotenv==1.2.4
-# build_mythic_payload.py encodes the agent config upload with urllib3.
-urllib3==2.8.1
+# callback.py and build_mythic_payload.py send multipart form uploads with requests.
+requests==2.34.2

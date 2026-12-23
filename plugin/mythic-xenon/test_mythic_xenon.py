@@ -28,6 +28,16 @@ class _FakeResponse:
         return False
 
 
+class _FakeRequestsResponse(_FakeResponse):
+    def __init__(self, payload, status_code=200):
+        super().__init__(payload)
+        self.status_code = status_code
+        self.text = self._body.decode("utf-8", errors="replace")
+
+    def json(self):
+        return json.loads(self._body.decode("utf-8"))
+
+
 def _plugin_module():
     create_callback(
         CallbackConfig(type="mythic-xenon", options={"hasura_secret": "secret"})
@@ -143,6 +153,8 @@ def test_mythic_callback_reports_graphql_errors(monkeypatch):
 
 def test_build_payload_definition_and_create_payload(monkeypatch):
     module = _load_build_module()
+    default_args = module.build_parser().parse_args([])
+    assert default_args.commands == "shell,spawnto,inject_shellcode"
     args = module.build_parser().parse_args([
         "--config", "/tmp/agent_config.json",
         "--callback-domain", "http://192.168.88.13:82",
@@ -183,26 +195,25 @@ def test_multipart_upload_encoding(tmp_path, monkeypatch):
     config.write_bytes(b'{"name":"x"}')
     captured = {}
 
-    def fake_urlopen(request, timeout=None, context=None):
-        captured["request"] = request
-        return _FakeResponse({"agent_file_id": "file-id-123"})
+    def fake_post(url, **kwargs):
+        captured["url"] = url
+        captured["kwargs"] = kwargs
+        return _FakeRequestsResponse({"agent_file_id": "file-id-123"})
 
-    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    monkeypatch.setattr("requests.post", fake_post)
     file_id = module.upload_file(
         "https://127.0.0.1:7443", "tok", config, "raw_c2_config"
     )
     assert file_id == "file-id-123"
-    request = captured["request"]
-    assert request.full_url.endswith("/api/v1.4/task_upload_file_webhook")
-    assert request.get_header("Authorization") == "Bearer tok"
-    content_type = request.get_header("Content-type")
-    assert content_type.startswith("multipart/form-data; boundary=")
-    boundary = content_type.split("boundary=", 1)[1]
-    body = request.data
-    assert f"--{boundary}".encode() in body
-    assert b'name="comment"' in body
-    assert b'name="file"; filename="agent_config.json"' in body
-    assert b'{"name":"x"}' in body
+    assert captured["url"].endswith("/api/v1.4/task_upload_file_webhook")
+    kwargs = captured["kwargs"]
+    assert kwargs["headers"]["Authorization"] == "Bearer tok"
+    assert "Content-Type" not in kwargs["headers"]
+    assert kwargs["data"] == {"comment": "raw_c2_config"}
+    filename, contents, content_type = kwargs["files"]["file"]
+    assert filename == "agent_config.json"
+    assert contents == b'{"name":"x"}'
+    assert content_type == "application/json"
 
 
 def test_load_dotenv_parses_env_file(tmp_path):
@@ -246,9 +257,12 @@ def test_mythic_example_config_defines_scenarios():
         "inject",
     ]
     local, inject = cfg.c2_scenarios.scenarios
+    assert "--commands" in cfg.build_command
+    commands_arg = cfg.build_command[cfg.build_command.index("--commands") + 1]
+    assert {"shell", "spawnto", "inject_shellcode"} <= set(commands_arg.split(","))
     assert local.commands == ["shell tasklist.exe"]
     assert local.expect_contains == ["Image Name", "tasklist.exe"]
-    assert inject.commands[0] == "spawnto svchost.exe"
+    assert inject.commands[0] == "spawnto StartMenuExperience.exe"
     assert inject.commands[1] == (
         "inject /home/dobin/repos/Mutagen-ICE/data/shellcodes/print_message.bin"
     )
@@ -323,6 +337,7 @@ def test_decode_response_text_and_extract_task_output():
 class _FakeMythicServer:
     def __init__(self):
         self.requests = []
+        self.uploads = []
         self.tasks = {}
         self.next_task_id = 42
         self.callback_query_result = [{"id": 7, "display_id": 3}]
@@ -350,11 +365,6 @@ class _FakeMythicServer:
             assert data["username"] == "admin"
             assert data["password"] == "pass"
             return _FakeResponse({"access_token": "jwt-token"})
-        if url.endswith("/api/v1.4/task_upload_file_webhook"):
-            assert request.get_header("Authorization") == "Bearer jwt-token"
-            assert b'name="file"; filename="print_message.bin"' in body
-            assert b'name="comment"' in body
-            return _FakeResponse({"status": "success", "agent_file_id": "file-uuid-1"})
         if url.endswith("/api/v1.4/create_task_webhook"):
             assert request.get_header("Authorization") == "Bearer jwt-token"
             payload = json.loads(body.decode())
@@ -379,6 +389,16 @@ class _FakeMythicServer:
             raise AssertionError(f"unexpected GraphQL query: {query}")
         raise AssertionError(f"unexpected request: {request.method} {url}")
 
+    def post(self, url, **kwargs):
+        if url.endswith("/api/v1.4/task_upload_file_webhook"):
+            assert kwargs["headers"]["Authorization"] == "Bearer jwt-token"
+            filename, contents, content_type = kwargs["files"]["file"]
+            self.uploads.append((filename, contents, kwargs["data"]))
+            return _FakeRequestsResponse(
+                {"status": "success", "agent_file_id": "file-uuid-1"}
+            )
+        raise AssertionError(f"unexpected POST: {url}")
+
     def create_task_inputs(self):
         out = []
         for request, body in self.requests:
@@ -389,6 +409,7 @@ class _FakeMythicServer:
 
 def _scenario_client(monkeypatch, server):
     monkeypatch.setattr("urllib.request.urlopen", server.urlopen)
+    monkeypatch.setattr("requests.post", server.post)
     return create_callback(CallbackConfig(
         type="mythic-xenon",
         timeout_s=1,
@@ -472,6 +493,12 @@ def test_mythic_execute_inject_uploads_shellcode_and_tasks(tmp_path, monkeypatch
     assert result["file_id"] == "file-uuid-1"
     assert result["shellcode_path"] == str(shellcode.resolve())
     assert "MutaGen-ICE" in result["output"]
+
+    assert len(server.uploads) == 1
+    filename, contents, data = server.uploads[0]
+    assert filename == "print_message.bin"
+    assert contents == b"\x90\xc3"
+    assert data == {"comment": "MutaGen-ICE Xenon scenario shellcode"}
 
     task_input = server.create_task_inputs()[0]
     assert task_input["callback_id"] == 3

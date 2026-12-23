@@ -11,6 +11,7 @@
     "--callback-domain", "http://${CALLBACK_IP:-192.168.88.13}:82",
     "--source", ".",
     "--install-dir", "/home/dobin/repos/mythic/InstalledServices/xenon/xenon/agent_code",
+    "--commands", "shell,spawnto,inject_shellcode",
     "--out", "dist/xenon_httpx.exe",
     "--timeout", "300"
   ],
@@ -60,7 +61,7 @@
         "name": "inject",
         "description": "Set spawnto and inject the print_message shellcode through the Xenon agent",
         "commands": [
-          "spawnto svchost.exe",
+          "spawnto StartMenuExperience.exe",
           "inject /home/dobin/repos/Mutagen-ICE/data/shellcodes/print_message.bin"
         ],
         "expect_contains": ["MutaGen-ICE"],

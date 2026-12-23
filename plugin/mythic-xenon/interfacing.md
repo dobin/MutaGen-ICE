@@ -45,5 +45,5 @@ build makes Mythic compile the candidate source. The tool backs up and restores
 that directory after the build unless `--keep-source` is supplied.
 
 Credentials in `~/repos/mythic/.env` are parsed with the `python-dotenv`
-library, and the agent config upload is encoded as multipart form data with
-`urllib3` (see `requirements.txt`) rather than hand-written code.
+library, and multipart uploads are sent with `requests` (see `requirements.txt`)
+rather than hand-written code.

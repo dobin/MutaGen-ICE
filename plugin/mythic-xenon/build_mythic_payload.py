@@ -23,8 +23,8 @@ Examples:
 Credentials default to ``MYTHIC_ADMIN_USER``, ``MYTHIC_ADMIN_PASSWORD`` and
 ``HASURA_SECRET`` from the environment, falling back to ``~/repos/mythic/.env``
 (override with ``--env-file`` or ``MYTHIC_ENV_FILE``). The ``.env`` file is
-parsed with ``python-dotenv`` and multipart uploads are encoded with
-``urllib3`` (see ``requirements.txt``).
+parsed with ``python-dotenv`` and multipart uploads are sent with
+``requests`` (see ``requirements.txt``).
 """
 
 from __future__ import annotations
@@ -49,8 +49,8 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+import requests
 from dotenv import dotenv_values
-from urllib3.filepost import encode_multipart_formdata
 
 from mutagen_ice.env import DEFAULT_CALLBACK_IP, env_value  # noqa: E402
 
@@ -199,25 +199,40 @@ def upload_file(
     timeout: float = 60.0,
 ) -> str:
     file_path = Path(path)
-    body, content_type = encode_multipart_formdata({
-        "comment": comment,
-        "file": (file_path.name, file_path.read_bytes(), "application/json"),
-    })
-    response = _request_json(
-        "POST",
-        f"{base_url.rstrip('/')}/api/v1.4/task_upload_file_webhook",
-        headers={
-            "Authorization": f"Bearer {token}",
-            "Content-Type": content_type,
-            "Accept": "application/json",
-        },
-        body=body,
-        timeout=timeout,
-        verify_tls=verify_tls,
-    )
-    file_id = response.get("agent_file_id") if isinstance(response, dict) else None
+    url = f"{base_url.rstrip('/')}/api/v1.4/task_upload_file_webhook"
+    try:
+        response = requests.post(
+            url,
+            headers={
+                "Authorization": f"Bearer {token}",
+                "Accept": "application/json",
+            },
+            data={"comment": comment},
+            files={
+                "file": (
+                    file_path.name,
+                    file_path.read_bytes(),
+                    "application/json",
+                )
+            },
+            timeout=timeout,
+            verify=verify_tls,
+        )
+    except requests.RequestException as e:
+        raise RuntimeError(f"POST {url} failed: {e}") from e
+    if response.status_code >= 400:
+        detail = response.text.strip()[:1000]
+        raise RuntimeError(
+            f"POST {url} failed: HTTP {response.status_code}"
+            + (f" ({detail})" if detail else "")
+        )
+    try:
+        response_json = response.json() if response.text.strip() else None
+    except ValueError as e:
+        raise RuntimeError(f"POST {url} returned invalid JSON: {e}") from e
+    file_id = response_json.get("agent_file_id") if isinstance(response_json, dict) else None
     if not file_id:
-        raise RuntimeError(f"File upload failed: {response}")
+        raise RuntimeError(f"File upload failed: {response_json}")
     return str(file_id)
 
 
@@ -493,8 +508,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--commands",
-        default="",
-        help="Comma-separated Mythic command names to include (default: none)",
+        default="shell,spawnto,inject_shellcode",
+        help="Comma-separated Mythic command names to include (default: %(default)s)",
     )
     parser.add_argument("--timeout", type=int, default=180, help="Build wait timeout in seconds")
     parser.add_argument(

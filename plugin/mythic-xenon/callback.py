@@ -21,8 +21,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, TYPE_CHECKING
 
+import requests
 from dotenv import dotenv_values
-from urllib3.filepost import encode_multipart_formdata
 
 from mutagen_ice.callbacks import register_callback
 from mutagen_ice.callbacks.base import CallbackError, CallbackIntegration
@@ -543,23 +543,49 @@ class MythicXenonIntegration(CallbackIntegration):
 
     def upload_file(self, path: str | Path, comment: str = "MutaGen-ICE scenario file") -> str:
         file_path = Path(path).expanduser()
-        body, content_type = encode_multipart_formdata({
-            "comment": comment,
-            "file": (file_path.name, file_path.read_bytes(), "application/octet-stream"),
-        })
-        response = self._rest_json(
-            "POST",
-            "/api/v1.4/task_upload_file_webhook",
-            headers={
-                "Authorization": f"Bearer {self._login()}",
-                "Content-Type": content_type,
-                "Accept": "application/json",
-            },
-            data=body,
-        )
-        file_id = response.get("agent_file_id") if isinstance(response, dict) else None
+        url = f"{self.settings.base_url.rstrip('/')}/api/v1.4/task_upload_file_webhook"
+        try:
+            response = requests.post(
+                url,
+                headers={
+                    "Authorization": f"Bearer {self._login()}",
+                    "Accept": "application/json",
+                },
+                data={"comment": comment},
+                files={
+                    "file": (
+                        file_path.name,
+                        file_path.read_bytes(),
+                        "application/octet-stream",
+                    )
+                },
+                timeout=self.settings.request_timeout_s,
+                verify=self.settings.verify_tls,
+            )
+        except requests.RequestException as e:
+            raise CallbackError(
+                f"Mythic POST /api/v1.4/task_upload_file_webhook failed: {e}"
+            ) from e
+        if response.status_code >= 400:
+            detail = response.text.strip()[:500]
+            raise CallbackError(
+                "Mythic POST /api/v1.4/task_upload_file_webhook failed: "
+                f"HTTP {response.status_code}"
+                + (f" ({detail})" if detail else "")
+            )
+        if not response.text.strip():
+            payload = None
+        else:
+            try:
+                payload = response.json()
+            except ValueError as e:
+                raise CallbackError(
+                    "Mythic POST /api/v1.4/task_upload_file_webhook returned "
+                    f"invalid JSON: {e}"
+                ) from e
+        file_id = payload.get("agent_file_id") if isinstance(payload, dict) else None
         if not file_id:
-            raise CallbackError(f"Mythic file upload failed: {response}")
+            raise CallbackError(f"Mythic file upload failed: {payload}")
         return str(file_id)
 
     def create_task(

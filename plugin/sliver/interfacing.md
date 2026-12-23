@@ -81,15 +81,9 @@ MCP stdio bridge:
 sliver-client --config ~/.sliver-client/configs/mutagen.cfg mcp
 ```
 
-JSON-RPC over newline-delimited JSON on stdin/stdout:
-
-```json
-{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"mutagen-ice","version":"1.0"}}}
-{"jsonrpc":"2.0","method":"notifications/initialized","params":{}}
-{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"list_sessions_and_beacons","arguments":{}}}
-```
-
-The tool returns `structuredContent`:
+The plugin uses the MCP Python SDK (`mcp`, see `requirements.txt`) to manage
+the stdio session, initialize the connection, and call the
+`list_sessions_and_beacons` tool. The tool returns `structuredContent`:
 
 ```json
 {

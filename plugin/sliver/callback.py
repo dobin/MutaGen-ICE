@@ -10,20 +10,26 @@ beacons.
 
 from __future__ import annotations
 
+import asyncio
+import concurrent.futures
 import json
 import os
 import re
 import secrets
-import select
 import shlex
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+from contextlib import AsyncExitStack
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, TYPE_CHECKING
+
+from mcp import ClientSession, StdioServerParameters, types
+from mcp.client.stdio import stdio_client
+from mcp.types import Implementation
 
 from mutagen_ice.callbacks import register_callback
 from mutagen_ice.callbacks.base import CallbackError, CallbackIntegration
@@ -329,6 +335,11 @@ def _parse_beacon_task_state(cleaned: str) -> str:
 
 def extract_callback_list(result: Any) -> dict:
     """Extract the session/beacon payload from an MCP tool result."""
+    if hasattr(result, "model_dump"):
+        try:
+            result = result.model_dump(by_alias=True, exclude_none=True)
+        except Exception:
+            pass
     if isinstance(result, dict):
         structured = result.get("structuredContent")
         if isinstance(structured, dict) and (
@@ -394,123 +405,129 @@ def summarize_list_payload(payload: dict) -> list[dict]:
     return callbacks
 
 
+def _stderr_tail(stderr_file: Any, limit: int = 2000) -> str:
+    if stderr_file is None:
+        return ""
+    try:
+        stderr_file.flush()
+        stderr_file.seek(0)
+        data = stderr_file.read()
+        if isinstance(data, bytes):
+            text = data.decode("utf-8", errors="replace")
+        else:
+            text = str(data)
+        text = text.strip()
+        return text[-limit:]
+    except Exception:
+        return ""
+
+
+def _tool_result_error_text(result: Any) -> str:
+    if hasattr(result, "model_dump"):
+        try:
+            result = result.model_dump(by_alias=True, exclude_none=True)
+        except Exception:
+            pass
+    if not isinstance(result, dict):
+        return ""
+    content = result.get("content")
+    if not isinstance(content, list):
+        return ""
+    texts: list[str] = []
+    for item in content:
+        if isinstance(item, dict) and item.get("type") == "text":
+            texts.append(str(item.get("text")))
+    return " ".join(texts).strip()
+
+
 class SliverMCPClient:
-    """Persistent JSON-RPC client for ``sliver-client --config ... mcp``."""
+    """Persistent MCP client for ``sliver-client --config ... mcp``.
+
+    The official MCP Python SDK is async, so requests are serialized through a
+    dedicated event-loop thread. One stdio session is kept alive across
+    polling cycles and recreated on process or protocol errors.
+    """
 
     def __init__(self, settings: SliverConfig):
         self.settings = settings
-        self._proc: subprocess.Popen[bytes] | None = None
+        self._lock = threading.Lock()
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._queue: asyncio.Queue | None = None
+        self._thread: threading.Thread | None = None
+        self._stack: AsyncExitStack | None = None
+        self._session: ClientSession | None = None
         self._stderr_file: Any = None
-        self._buffer = bytearray()
-        self._next_id = 0
-        self._initialized = False
 
     def _env(self) -> dict[str, str]:
         env = os.environ.copy()
         if self.settings.client_root_dir:
-            env["SLIVER_CLIENT_ROOT_DIR"] = str(Path(self.settings.client_root_dir).expanduser())
+            env["SLIVER_CLIENT_ROOT_DIR"] = str(
+                Path(self.settings.client_root_dir).expanduser()
+            )
         return env
 
-    def _stderr_tail(self, limit: int = 2000) -> str:
-        if self._stderr_file is None:
-            return ""
-        try:
-            self._stderr_file.flush()
-            self._stderr_file.seek(0)
-            data = self._stderr_file.read()
-            if isinstance(data, bytes):
-                text = data.decode("utf-8", errors="replace")
-            else:
-                text = str(data)
-            text = text.strip()
-            return text[-limit:]
-        except Exception:
-            return ""
-
-    def _start(self) -> None:
-        self._drop()
+    def _server_params(self) -> StdioServerParameters:
         cfg_path = Path(self.settings.config_path).expanduser()
         if not cfg_path.is_file():
             raise CallbackError(f"Sliver operator config not found: {cfg_path}")
         if not cfg_path.is_absolute():
             cfg_path = cfg_path.resolve()
-        binary = self.settings.client_binary
-        stderr_file = tempfile.TemporaryFile()
-        try:
-            proc = subprocess.Popen(
-                [binary, "--config", str(cfg_path), "mcp"],
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
-                stderr=stderr_file,
-                env=self._env(),
-                bufsize=0,
-            )
-        except FileNotFoundError as exc:
-            stderr_file.close()
-            raise CallbackError(f"Sliver client binary not found: {binary}") from exc
-        except OSError as exc:
-            stderr_file.close()
-            raise CallbackError(f"failed to start Sliver MCP client {binary}: {exc}") from exc
-        self._proc = proc
-        self._stderr_file = stderr_file
-        self._buffer = bytearray()
-        self._next_id = 0
-        self._initialized = False
+        return StdioServerParameters(
+            command=self.settings.client_binary,
+            args=["--config", str(cfg_path), "mcp"],
+            env=self._env(),
+        )
 
-        try:
-            response = self._request(
-                "initialize",
-                {
-                    "protocolVersion": "2024-11-05",
-                    "capabilities": {},
-                    "clientInfo": {"name": "mutagen-ice", "version": "1.0"},
-                },
-                timeout=self.settings.request_timeout_s,
-            )
-            if "error" in response:
-                raise CallbackError(
-                    f"Sliver MCP initialize failed: {response['error']}"
-                )
-            self._send(
-                {
-                    "jsonrpc": "2.0",
-                    "method": "notifications/initialized",
-                    "params": {},
-                }
-            )
-            self._initialized = True
-        except Exception:
-            self._drop()
-            raise
+    def _stderr_tail(self, limit: int = 2000) -> str:
+        return _stderr_tail(self._stderr_file, limit)
 
-    def _drop(self) -> None:
-        proc = self._proc
-        self._proc = None
-        self._initialized = False
-        if proc is not None:
+    def _start_worker(self) -> None:
+        with self._lock:
+            if self._thread is not None and self._thread.is_alive():
+                return
+            loop = asyncio.new_event_loop()
+            ready = threading.Event()
+            queue_holder: list[asyncio.Queue] = []
+
+            def run() -> None:
+                asyncio.set_event_loop(loop)
+                queue = asyncio.Queue()
+                queue_holder.append(queue)
+                self._queue = queue
+                loop.create_task(self._serve(queue))
+                ready.set()
+                try:
+                    loop.run_forever()
+                finally:
+                    pending = [task for task in asyncio.all_tasks(loop) if not task.done()]
+                    for task in pending:
+                        task.cancel()
+                    if pending:
+                        loop.run_until_complete(
+                            asyncio.gather(*pending, return_exceptions=True)
+                        )
+                    loop.run_until_complete(loop.shutdown_asyncgens())
+                    loop.close()
+
+            thread = threading.Thread(target=run, name="sliver-mcp", daemon=True)
+            self._loop = loop
+            self._thread = thread
+            thread.start()
+            ready.wait(timeout=5.0)
+            if not queue_holder:
+                self._loop = None
+                self._thread = None
+                raise CallbackError("failed to start Sliver MCP client worker")
+
+    async def _close_session(self) -> None:
+        stack = self._stack
+        self._stack = None
+        self._session = None
+        if stack is not None:
             try:
-                if proc.stdin is not None:
-                    proc.stdin.close()
+                await stack.aclose()
             except Exception:
                 pass
-            try:
-                proc.wait(timeout=1.0)
-            except Exception:
-                try:
-                    proc.terminate()
-                    proc.wait(timeout=1.0)
-                except Exception:
-                    try:
-                        proc.kill()
-                        proc.wait(timeout=1.0)
-                    except Exception:
-                        pass
-            for stream in (proc.stdout,):
-                try:
-                    if stream is not None:
-                        stream.close()
-                except Exception:
-                    pass
         stderr_file = self._stderr_file
         self._stderr_file = None
         if stderr_file is not None:
@@ -518,7 +535,121 @@ class SliverMCPClient:
                 stderr_file.close()
             except Exception:
                 pass
-        self._buffer = bytearray()
+
+    async def _ensure_session(self) -> ClientSession:
+        if self._session is not None:
+            return self._session
+        params = self._server_params()
+        stderr_file = tempfile.TemporaryFile(mode="w+", encoding="utf-8")
+        stack = AsyncExitStack()
+        try:
+            read_stream, write_stream = await stack.enter_async_context(
+                stdio_client(params, errlog=stderr_file)
+            )
+            session = await stack.enter_async_context(
+                ClientSession(
+                    read_stream,
+                    write_stream,
+                    client_info=Implementation(name="mutagen-ice", version="1.0"),
+                )
+            )
+            await asyncio.wait_for(
+                session.initialize(),
+                timeout=max(float(self.settings.request_timeout_s), 0.05),
+            )
+        except CallbackError:
+            await stack.aclose()
+            stderr_file.close()
+            raise
+        except asyncio.TimeoutError as exc:
+            await stack.aclose()
+            stderr_file.close()
+            raise CallbackError("timed out waiting for Sliver MCP initialize response") from exc
+        except FileNotFoundError as exc:
+            await stack.aclose()
+            stderr_file.close()
+            raise CallbackError(
+                f"Sliver client binary not found: {self.settings.client_binary}"
+            ) from exc
+        except Exception as exc:
+            detail = _stderr_tail(stderr_file)
+            await stack.aclose()
+            stderr_file.close()
+            message = f"failed to initialize Sliver MCP client: {exc}"
+            if detail:
+                message += f": {detail}"
+            raise CallbackError(message) from exc
+        self._stack = stack
+        self._session = session
+        self._stderr_file = stderr_file
+        return session
+
+    async def _call_tool_async(self, name: str, arguments: dict) -> Any:
+        session = await self._ensure_session()
+        request = types.CallToolRequest(
+            params=types.CallToolRequestParams(name=name, arguments=arguments)
+        )
+        try:
+            return await asyncio.wait_for(
+                session.send_request(request, types.CallToolResult),
+                timeout=max(float(self.settings.request_timeout_s), 0.05),
+            )
+        except asyncio.TimeoutError as exc:
+            await self._close_session()
+            raise CallbackError(
+                f"timed out waiting for Sliver MCP {name} response"
+            ) from exc
+        except Exception as exc:
+            detail = self._stderr_tail()
+            await self._close_session()
+            message = f"Sliver MCP tools/call error: {exc}"
+            if detail:
+                message += f": {detail}"
+            raise _MCPProcessError(message) from exc
+
+    async def _serve(self, queue: asyncio.Queue) -> None:
+        try:
+            while True:
+                item = await queue.get()
+                if item is None:
+                    break
+                name, arguments, future = item
+                if future.cancelled():
+                    continue
+                try:
+                    result = await self._call_tool_async(name, arguments)
+                except BaseException as exc:
+                    if not future.done():
+                        future.set_exception(exc)
+                else:
+                    if not future.done():
+                        future.set_result(result)
+        finally:
+            await self._close_session()
+            loop = asyncio.get_running_loop()
+            loop.call_soon(loop.stop)
+
+    def _drop(self) -> None:
+        with self._lock:
+            loop = self._loop
+            queue = self._queue
+            thread = self._thread
+            self._loop = None
+            self._queue = None
+            self._thread = None
+        if loop is not None and queue is not None:
+            try:
+                loop.call_soon_threadsafe(queue.put_nowait, None)
+            except RuntimeError:
+                pass
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(timeout=5.0)
+            if thread.is_alive() and loop is not None:
+                try:
+                    loop.call_soon_threadsafe(loop.stop)
+                except RuntimeError:
+                    pass
+                thread.join(timeout=1.0)
 
     def close(self) -> None:
         self._drop()
@@ -529,101 +660,37 @@ class SliverMCPClient:
         except Exception:
             pass
 
-    def _send(self, message: dict) -> None:
-        proc = self._proc
-        if proc is None or proc.stdin is None:
+    def _call_tool(self, name: str, arguments: dict) -> Any:
+        self._start_worker()
+        loop = self._loop
+        queue = self._queue
+        if loop is None or queue is None:
             raise _MCPProcessError("Sliver MCP client is not running")
-        data = json.dumps(message, separators=(",", ":")).encode("utf-8") + b"\n"
+        future: concurrent.futures.Future[Any] = concurrent.futures.Future()
         try:
-            proc.stdin.write(data)
-            proc.stdin.flush()
-        except (BrokenPipeError, OSError, ValueError) as exc:
-            raise _MCPProcessError(f"failed to write to Sliver MCP client: {exc}") from exc
+            loop.call_soon_threadsafe(queue.put_nowait, (name, arguments, future))
+        except RuntimeError as exc:
+            raise _MCPProcessError("Sliver MCP client is not running") from exc
+        try:
+            return future.result(timeout=max(float(self.settings.request_timeout_s), 0.05) + 5.0)
+        except concurrent.futures.TimeoutError as exc:
+            future.cancel()
+            self._drop()
+            raise CallbackError("timed out waiting for Sliver MCP response") from exc
 
-    def _read_message(self, timeout: float) -> dict:
-        proc = self._proc
-        if proc is None or proc.stdout is None:
-            raise _MCPProcessError("Sliver MCP client is not running")
-        deadline = time.monotonic() + max(timeout, 0.05)
-        while True:
-            newline = self._buffer.find(b"\n")
-            if newline >= 0:
-                line = bytes(self._buffer[:newline]).strip()
-                del self._buffer[: newline + 1]
-                if not line:
-                    continue
-                try:
-                    message = json.loads(line.decode("utf-8", errors="replace"))
-                except ValueError as exc:
-                    raise _MCPProcessError(
-                        f"Sliver MCP returned invalid JSON: {line[:200]!r}"
-                    ) from exc
-                if isinstance(message, dict):
-                    return message
-                continue
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise CallbackError("timed out waiting for Sliver MCP response")
-            try:
-                ready, _, _ = select.select([proc.stdout], [], [], remaining)
-            except (OSError, ValueError) as exc:
-                raise _MCPProcessError(f"Sliver MCP stdout closed: {exc}") from exc
-            if not ready:
-                raise CallbackError("timed out waiting for Sliver MCP response")
-            try:
-                chunk = os.read(proc.stdout.fileno(), 65536)
-            except OSError as exc:
-                raise _MCPProcessError(f"failed to read from Sliver MCP client: {exc}") from exc
-            if not chunk:
-                detail = self._stderr_tail()
-                raise _MCPProcessError(
-                    "Sliver MCP client exited unexpectedly"
-                    + (f": {detail}" if detail else "")
-                )
-            self._buffer.extend(chunk)
-
-    def _request(self, method: str, params: dict, timeout: float | None = None) -> dict:
-        self._next_id += 1
-        req_id = self._next_id
-        self._send(
-            {"jsonrpc": "2.0", "id": req_id, "method": method, "params": params}
-        )
-        wait = self.settings.request_timeout_s if timeout is None else timeout
-        deadline = time.monotonic() + max(wait, 0.05)
-        while True:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise CallbackError(f"timed out waiting for Sliver MCP {method} response")
-            message = self._read_message(remaining)
-            if message.get("id") == req_id:
-                return message
-            # Ignore notifications or unrelated messages.
-
-    def call_list_callbacks(self) -> dict:
-        if self._proc is None or self._proc.poll() is not None or not self._initialized:
-            self._start()
-        response = self._request(
-            "tools/call",
-            {"name": TOOL_NAME, "arguments": {}},
-            timeout=self.settings.request_timeout_s,
-        )
-        if "error" in response:
-            raise _MCPProcessError(f"Sliver MCP tools/call error: {response['error']}")
-        result = response.get("result")
-        if not isinstance(result, dict):
-            raise _MCPProcessError("Sliver MCP tools/call returned no result object")
-        if result.get("isError") is True:
-            detail = ""
-            content = result.get("content")
-            if isinstance(content, list):
-                texts = [
-                    str(item.get("text"))
-                    for item in content
-                    if isinstance(item, dict) and item.get("type") == "text"
-                ]
-                detail = " ".join(texts).strip()
+    def call_list_callbacks(self) -> Any:
+        result = self._call_tool(TOOL_NAME, {})
+        if hasattr(result, "is_error"):
+            is_error = bool(result.is_error)
+        elif isinstance(result, dict):
+            is_error = result.get("isError") is True
+        else:
+            is_error = False
+        if is_error:
+            detail = _tool_result_error_text(result)
             raise _MCPProcessError(
-                "Sliver MCP list_sessions_and_beacons failed" + (f": {detail}" if detail else "")
+                "Sliver MCP list_sessions_and_beacons failed"
+                + (f": {detail}" if detail else "")
             )
         return result
 
@@ -642,7 +709,9 @@ class SliverMCPClient:
                 raise CallbackError(str(exc)) from exc
             except CallbackError:
                 raise
-        raise CallbackError(str(last_error) if last_error else "Sliver MCP callback query failed")
+        raise CallbackError(
+            str(last_error) if last_error else "Sliver MCP callback query failed"
+        )
 
 
 @register_callback

@@ -7,7 +7,7 @@ the **httpx** C2 profile.
 
 | File | Purpose |
 | --- | --- |
-| `callback.py` | `mythic-xenon` / `mythic` callback plugin: queries Mythic's Hasura GraphQL API and detects new callbacks/sessions for `functionality_check`. |
+| `callback.py` | `mythic-xenon` / `mythic` callback plugin: queries Mythic's Hasura GraphQL API and detects new callbacks/sessions for `functionality_check`, and runs Xenon scenario commands through Mythic tasking for `c2_scenarios`. |
 | `build_mythic_payload.py` | Builds a Xenon (httpx) payload through the Mythic REST/GraphQL API, polls until the build finishes, and optionally downloads the resulting exe/dll/shellcode. |
 | `agent_compile.py` | Entry-point wrapper around `build_mythic_payload.py` (same role as AdaptixC2's `agent_compile.py`). |
 | `requirements.txt` | Third-party Python dependencies for `callback.py` and `build_mythic_payload.py` (`python-dotenv`, `urllib3`). |
@@ -112,6 +112,38 @@ location.
 The plugin never queries crypto key columns; returned callback dictionaries
 only contain identity/telemetry fields plus `payload_uuid` and `payload_type`.
 
+## Scenarios
+
+Configured in `plugin/mythic-xenon/config.json` under `c2_scenarios`. Scenario
+`commands` use Xenon command syntax and are executed through Mythic's tasking
+API (`/api/v1.4/create_task_webhook`). The plugin resolves the callback's
+display ID, creates the task, then polls the Hasura `task` table until it is
+complete and decodes the task's `response_text` entries (Mythic returns them
+base64-encoded).
+
+| Scenario command | Notes |
+| --- | --- |
+| `shell <command...>` | Tasks Xenon's `shell` command with `{"command": "<command>"}`. |
+| `spawnto <process>` | Tasks Xenon's `spawnto` command with `{"path": "<process>"}`. Also accepts `-path`/`--path`. Xenon appends the basename to `C:\Windows\System32` or `SysWOW64`, so use a basename such as `svchost.exe`. |
+| `inject <local-file>` | Uploads the shellcode file with `/api/v1.4/task_upload_file_webhook`, then tasks Xenon's `inject_shellcode` command with the uploaded file ID (`parameter_group_name: "Existing"`). Also accepts `inject_shellcode` and `-File`/`--file`/`-f`. |
+
+### Local program execution (`local_program_execution`)
+
+1. `shell tasklist.exe` — runs `tasklist.exe` through Xenon's `shell` command.
+
+Expectation: command output contains `Image Name` and `tasklist.exe`, and
+DetonatorAgent reports no EDR alerts during the full scenario runtime.
+
+### Inject (`inject`)
+
+1. `spawnto svchost.exe` — sets Xenon's spawn-to process used by `inject_shellcode`.
+2. `inject /home/dobin/repos/Mutagen-ICE/data/shellcodes/print_message.bin` —
+   uploads the shared `print_message` shellcode and injects it through Xenon's
+   `inject_shellcode` command.
+
+Expectation: command output contains `MutaGen-ICE`, and DetonatorAgent reports
+no EDR alerts during the full scenario runtime.
+
 ## Example config
 
 `config.json` uses:
@@ -120,6 +152,7 @@ only contain identity/telemetry fields plus `payload_uuid` and `payload_type`.
 - build: `plugin/mythic-xenon/agent_compile.py` with `--source .`
 - output: `dist/xenon_httpx.exe`
 - callback detection: `type: "mythic-xenon"`, `payload_type: "xenon"`
+- scenarios: `local_program_execution` (`shell`) and `inject` (`spawnto` + `inject_shellcode`)
 
 The worktree's `agent_code` directory is synced to Mythic's mounted Xenon
 service directory for each build and restored afterwards, so source edits made

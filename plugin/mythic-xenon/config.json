@@ -43,6 +43,32 @@
     "*.log"
   ],
 
+  "c2_scenarios": {
+    "enabled": true,
+    "runtime_s": 120,
+    "scenarios": [
+      {
+        "name": "local_program_execution",
+        "description": "Execute tasklist.exe through the Xenon agent using shell",
+        "commands": [
+          "shell tasklist.exe"
+        ],
+        "expect_contains": ["Image Name", "tasklist.exe"],
+        "timeout_s": 60
+      },
+      {
+        "name": "inject",
+        "description": "Set spawnto and inject the print_message shellcode through the Xenon agent",
+        "commands": [
+          "spawnto svchost.exe",
+          "inject /home/dobin/repos/Mutagen-ICE/data/shellcodes/print_message.bin"
+        ],
+        "expect_contains": ["MutaGen-ICE"],
+        "timeout_s": 120
+      }
+    ]
+  },
+
   "threat_intel": true,
   "threat_intel_url": "https://defendersearch.r00ted.ch/api/threat"
 }

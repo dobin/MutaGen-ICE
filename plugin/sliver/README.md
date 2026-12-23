@@ -9,7 +9,8 @@ Sliver Framework integration plugin for MutaGen-ICE, targeting an HTTP(S)
 | --- | --- |
 | `agent_compile.py` | Rebuilds a candidate Sliver external builder from the worktree and generates a beacon through the running server. |
 | `sliver_builder.go` | One-shot Go external builder compiled inside the candidate Sliver tree; compiles the beacon from the candidate's embedded `implant.FS`. |
-| `callback.py` | `sliver` callback plugin: drives `sliver-client mcp` and calls `list_sessions_and_beacons` for `functionality_check`, and runs Sliver console commands via `sliver-client console --rc` for `c2_scenarios`. |
+| `callback.py` | `sliver` callback plugin: drives `sliver-client mcp` through the official MCP Python SDK and calls `list_sessions_and_beacons` for `functionality_check`, and runs Sliver console commands via `sliver-client console --rc` for `c2_scenarios`. |
+| `requirements.txt` | Python dependencies for `callback.py` (`mcp`). |
 | `config.json` | Example MutaGen-ICE project config for `~/repos/sliver`, HTTP listener on `192.168.88.13:8080`, beacon interval 1s with 1s jitter. |
 | `interfacing.md` | Notes on the Sliver external-builder/MCP interaction and setup. |
 
@@ -105,8 +106,9 @@ manage the process; logs are written to `<work_dir>/c2/`.
 | `timeout_s` | `30` | How long to wait for a new callback after execution. |
 | `poll_interval_s` | `1` | Polling interval. |
 
-The plugin starts one persistent `sliver-client --config <cfg> mcp` subprocess
-and calls the `list_sessions_and_beacons` tool. Returned sessions and beacons
+The plugin uses the MCP Python SDK (`mcp`, see `requirements.txt`) to start one
+persistent `sliver-client --config <cfg> mcp` subprocess and calls the
+`list_sessions_and_beacons` tool. Returned sessions and beacons
 (dead ones filtered out) are normalized with their Sliver UUID as `id` and a
 `kind` field (`session` or `beacon`). The MCP tool does not expose encryption
 keys or listener secrets.

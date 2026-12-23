@@ -14,7 +14,7 @@ Example:
         --root . \
         --config ~/.sliver-client/configs/mutagen.cfg \
         --http "192.168.88.13:8080?force-http=true" \
-        --os windows --arch amd64 --seconds 5 \
+        --os windows --arch amd64 --seconds 1 --jitter 1 \
         --out dist/beacon.exe
 
 Sliver's large generated toolchain/template files (``server/assets/fs/src.zip``

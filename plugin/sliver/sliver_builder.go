@@ -37,7 +37,7 @@ const (
 	defaultBeaconSeconds = 60
 	defaultJitterSeconds = 30
 	defaultTemplateName  = "sliver"
-	minBeaconInterval    = 5 * time.Second
+	minBeaconInterval    = 1 * time.Second
 )
 
 type options struct {

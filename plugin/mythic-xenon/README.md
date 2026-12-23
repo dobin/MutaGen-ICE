@@ -144,8 +144,11 @@ DetonatorAgent reports no EDR alerts during the full scenario runtime.
    uploads the shared `print_message` shellcode and injects it through Xenon's
    `inject_shellcode` command.
 
-Expectation: command output contains `MutaGen-ICE`, and DetonatorAgent reports
-no EDR alerts during the full scenario runtime.
+Expectation: both commands complete successfully and DetonatorAgent reports no
+EDR alerts during the full scenario runtime. The `print_message` shellcode
+writes to the injected process's stdout, which Xenon's `inject_shellcode` does
+not reliably capture/return through Mythic task output (the task completes
+successfully with empty agent output), so no output substring is asserted.
 
 ## Example config
 

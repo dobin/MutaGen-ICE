@@ -64,7 +64,6 @@
           "spawnto StartMenuExperience.exe",
           "inject /home/dobin/repos/Mutagen-ICE/data/shellcodes/print_message.bin"
         ],
-        "expect_contains": ["MutaGen-ICE"],
         "timeout_s": 120
       }
     ]

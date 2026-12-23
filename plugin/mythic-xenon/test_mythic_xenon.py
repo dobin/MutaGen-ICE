@@ -266,7 +266,7 @@ def test_mythic_example_config_defines_scenarios():
     assert inject.commands[1] == (
         "inject /home/dobin/repos/Mutagen-ICE/data/shellcodes/print_message.bin"
     )
-    assert inject.expect_contains == ["MutaGen-ICE"]
+    assert inject.expect_contains == []
     assert (REPO_ROOT / "data" / "shellcodes" / "print_message.bin").is_file()
     assert cfg.c2_scenarios.runtime_s == 120
 

@@ -159,6 +159,16 @@ def test_derive_functionality_command_adds_droppath_and_runtime():
         ["detonate.py", "--droppath", "old", "--runtime=5"], droppath="new", runtime_s=20
     )
     assert replaced == ["detonate.py", "--droppath", "new", "--runtime=20"]
+    no_wait = derive_functionality_command(
+        ["detonatecmd.py", "--wait-absorber", "--json", "{exe}"],
+        droppath=r"C:\drop", runtime_s=10,
+    )
+    assert "--wait-absorber" not in no_wait
+    with_wait = derive_functionality_command(
+        ["detonatecmd.py", "--wait-absorber", "--json", "{exe}"],
+        droppath=r"C:\drop", runtime_s=10, keep_wait_absorber=True,
+    )
+    assert "--wait-absorber" in with_wait
 
 
 def test_functionality_execution_only(tmp_path):

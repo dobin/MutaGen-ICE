@@ -70,12 +70,15 @@ We need to create a config to set the required options to do all of above. Speci
 * resulting exe path
 * shared lab environment in `.env` (DetonatorAgent `detonate.py` path/server URL, callback IP, drop path)
 
-Copy `.env.example` to `.env` and set the shared values for your lab. All plugins
-inherit the DetonatorAgent `oracle_command` from `.env` (`DETONATE_PY`,
-`DETONATOR_SERVER`, optionally `DETONATE_PYTHON` or `MUTAGEN_ORACLE_COMMAND`), and
-their configs reference `${CALLBACK_IP}` and `${DROPPATH}`. Any config string can
-use `${VAR}` / `${VAR:-default}` for other shared, non-plugin-specific values.
-Plugin-specific settings stay in the plugin's `config.json`.
+Copy `.env.example` to `.env` and set the shared values for your lab. Select
+the oracle script with `MUTAGEN_ORACLE_BACKEND=detonate` (`detonate.py`,
+DetonatorAgent direct) or `detonatecmd` (`detonatecmd.py`, Detonator API/router,
+e.g. for MDE), and configure its connection settings (`DETONATE_PY` +
+`DETONATOR_SERVER`, or `DETONATE_CMD` + `DETONATOR_URL` + `DETONATOR_PROFILE`).
+All plugins inherit the oracle command from `.env`, and their configs reference
+`${CALLBACK_IP}` and `${WHITELISTED_DROPPATH}`. Any config string can use `${VAR}` / `${VAR:-default}` for other
+shared, non-plugin-specific values. Plugin-specific settings stay in the
+plugin's `config.json`.
 
 Just let your LLM agent create the config. Prompt in your `Mutagen-ICE` repo directory: 
 ```

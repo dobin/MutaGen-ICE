@@ -168,9 +168,10 @@ the best commit is unchanged and the loop tries a new hypothesis from the same b
   `source_path` to work directly on an existing git repo at `repo_path` (no copy).
 - `build_command`, `test_command`, `exe_path` — how to build and verify.
 - `oracle_command` — the detonation harness (the source of truth). Optional: if
-  omitted, it is derived from the shared `.env` (`DETONATE_PY`,
-  `DETONATOR_SERVER`, or `MUTAGEN_ORACLE_COMMAND`).
-- Shared `.env` — lab-wide values (`CALLBACK_IP`, `DROPPATH`, ...) expanded in
+  omitted, the backend selected by `MUTAGEN_ORACLE_BACKEND` builds it from
+  `.env` (`detonate`: `DETONATE_PY` / `DETONATOR_SERVER`; `detonatecmd`:
+  `DETONATE_CMD` / `DETONATOR_URL` / `DETONATOR_PROFILE`).
+- Shared `.env` — lab-wide values (`CALLBACK_IP`, `WHITELISTED_DROPPATH`, ...) expanded in
   configs via `${VAR}` / `${VAR:-default}`; plugin-specific settings stay in
   each plugin's config.
 - `functionality_check` — optional post-build execution + callback gate

@@ -5,7 +5,13 @@ import json
 import pytest
 
 from mutagen_ice.config import load_config
-from mutagen_ice.env import default_oracle_command, expand_env, load_env, parse_env_file
+from mutagen_ice.env import (
+    default_oracle_command,
+    expand_env,
+    load_env,
+    oracle_backend,
+    parse_env_file,
+)
 
 
 def test_parse_env_file_handles_quotes_comments_and_export(tmp_path):
@@ -37,10 +43,10 @@ def test_load_env_prefers_process_env(tmp_path, monkeypatch):
 
 
 def test_expand_env_supports_defaults_and_missing_error():
-    env = {"CALLBACK_IP": "10.0.0.5", "DROPPATH": r"C:\drop"}
+    env = {"CALLBACK_IP": "10.0.0.5", "WHITELISTED_DROPPATH": r"C:\drop"}
     value = {
         "url": "http://${CALLBACK_IP}:8080",
-        "path": "${DROPPATH}",
+        "path": "${WHITELISTED_DROPPATH}",
         "fallback": "${MISSING:-default}",
         "list": ["${CALLBACK_IP}"],
     }
@@ -68,25 +74,7 @@ def test_default_oracle_command_uses_shared_env():
         "http://10.0.0.2:8080",
         "--json",
     ]
-    env["DETONATE_PYTHON"] = "/usr/bin/python3"
-    assert default_oracle_command(env)[0] == "/usr/bin/python3"
-    env["MUTAGEN_ORACLE_COMMAND"] = '["python3", "/x/detonate.py", "--file", "{exe}"]'
-    assert default_oracle_command(env) == ["python3", "/x/detonate.py", "--file", "{exe}"]
-    env["MUTAGEN_ORACLE_COMMAND"] = "/usr/bin/python3 /x/detonate.py --json"
-    assert default_oracle_command(env) == ["/usr/bin/python3", "/x/detonate.py", "--json"]
-
-
-@pytest.mark.parametrize(
-    ("value", "message"),
-    [
-        ("[not-json", "not valid JSON"),
-        ('["python3", 1]', "list of strings"),
-        ("   ", "empty"),
-    ],
-)
-def test_default_oracle_command_rejects_invalid_override(value, message):
-    with pytest.raises(ValueError, match=message):
-        default_oracle_command({"MUTAGEN_ORACLE_COMMAND": value})
+    assert default_oracle_command(env)[0] == "python3"
 
 
 def test_load_env_reads_dotenv_next_to_config(tmp_path, monkeypatch):
@@ -106,7 +94,7 @@ def test_load_config_expands_shared_env_and_defaults_oracle(tmp_path, monkeypatc
         "DETONATE_PY=/opt/detonate.py\n"
         "DETONATOR_SERVER=http://detonator:8080\n"
         "CALLBACK_IP=10.1.2.3\n"
-        "DROPPATH=C:\\whitelist\n",
+        "WHITELISTED_DROPPATH=C:\\whitelist\n",
         encoding="utf-8",
     )
     monkeypatch.setenv("MUTAGEN_ENV_FILE", str(env_file))
@@ -118,7 +106,7 @@ def test_load_config_expands_shared_env_and_defaults_oracle(tmp_path, monkeypatc
         "build_command": ["build", "--host", "${CALLBACK_IP}:8080"],
         "functionality_check": {
             "enabled": True,
-            "droppath": "${DROPPATH}",
+            "droppath": "${WHITELISTED_DROPPATH}",
             "require_callback": False,
         },
     }), encoding="utf-8")
@@ -151,6 +139,82 @@ def test_load_config_keeps_explicit_oracle_override(tmp_path):
     assert cfg.oracle_command == ["custom-oracle", "--file", "{exe}"]
 
 
+def test_oracle_backend_detonatecmd_builds_commands():
+    env = {
+        "MUTAGEN_ORACLE_BACKEND": "detonatecmd",
+        "DETONATE_CMD": "/opt/detonatecmd.py",
+        "DETONATOR_URL": "http://detonator:8000",
+        "DETONATOR_PROFILE": "mde",
+    }
+    backend = oracle_backend(env)
+    assert backend.name == "detonatecmd"
+    assert default_oracle_command(env) == [
+        "python3", "/opt/detonatecmd.py",
+        "--url", "http://detonator:8000", "--profile", "mde",
+        "--wait-absorber", "--json", "{exe}",
+    ]
+    assert backend.functionality_command(r"C:\drop", 10) == [
+        "python3", "/opt/detonatecmd.py",
+        "--url", "http://detonator:8000", "--profile", "mde",
+        "--json", "{exe}", "--droppath", r"C:\drop", "--runtime", "10",
+    ]
+
+
+def test_oracle_backend_infers_detonatecmd_from_script_and_requires_profile():
+    env = {"DETONATE_PY": "/opt/detonatecmd.py", "DETONATOR_URL": "http://x:8000"}
+    with pytest.raises(ValueError, match="DETONATOR_PROFILE"):
+        oracle_backend(env)
+    env["DETONATOR_PROFILE"] = "mde"
+    assert default_oracle_command(env)[1:4] == [
+        "/opt/detonatecmd.py", "--url", "http://x:8000",
+    ]
+
+
+def test_load_config_derives_backend_functionality_without_absent_wait(tmp_path, monkeypatch):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        "MUTAGEN_ORACLE_BACKEND=detonatecmd\n"
+        "DETONATE_CMD=/opt/detonatecmd.py\n"
+        "DETONATOR_URL=http://detonator:8000\n"
+        "DETONATOR_PROFILE=mde\n"
+        "WHITELISTED_DROPPATH=C:\\drop\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("MUTAGEN_ENV_FILE", str(env_file))
+    cfg_file = tmp_path / "config.json"
+    cfg_file.write_text(json.dumps({
+        "project_id": "p",
+        "repo_path": str(repo),
+        "work_dir": str(tmp_path / "work"),
+        "functionality_check": {
+            "enabled": True,
+            "droppath": "${WHITELISTED_DROPPATH}",
+            "runtime_s": 10,
+            "require_callback": False,
+        },
+        "c2_scenarios": {
+            "scenarios": [{"name": "x", "commands": ["whoami"]}],
+            "callback": {"type": "adaptixc2"},
+        },
+    }), encoding="utf-8")
+
+    cfg = load_config(cfg_file)
+    assert cfg.oracle_command == [
+        "python3", "/opt/detonatecmd.py",
+        "--url", "http://detonator:8000", "--profile", "mde",
+        "--wait-absorber", "--json", "{exe}",
+    ]
+    func = cfg.functionality_check.command
+    assert "--wait-absorber" not in func
+    assert func[func.index("--droppath") + 1] == r"C:\drop"
+    assert func[func.index("--runtime") + 1] == "10"
+    scenario = cfg.c2_scenarios.command
+    assert "--wait-absorber" in scenario
+    assert scenario[scenario.index("--runtime") + 1] == "10"
+
+
 def test_plugin_configs_use_shared_env(monkeypatch):
     from pathlib import Path
 
@@ -158,7 +222,7 @@ def test_plugin_configs_use_shared_env(monkeypatch):
 
     repo_root = Path(__file__).resolve().parent.parent
     monkeypatch.setenv("CALLBACK_IP", "10.9.8.7")
-    monkeypatch.setenv("DROPPATH", r"D:\custom-drop")
+    monkeypatch.setenv("WHITELISTED_DROPPATH", r"D:\custom-drop")
     monkeypatch.setenv("DETONATOR_SERVER", "http://oracle:9999")
     for name in ("adaptixc2", "havoc", "merlin", "metasploit", "mythic-nomadx", "mythic-xenon", "sliver"):
         cfg = load_config(resolve_config_path(repo_root / "plugin" / name / "config.json"))

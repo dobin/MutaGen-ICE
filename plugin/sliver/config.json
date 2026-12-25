@@ -22,7 +22,7 @@
 
   "functionality_check": {
     "enabled": true,
-    "droppath": "${DROPPATH:-C:\\rededr\\data}",
+    "droppath": "${WHITELISTED_DROPPATH:-C:\\rededr\\data}",
     "runtime_s": 10,
     "require_callback": true,
     "callback": {

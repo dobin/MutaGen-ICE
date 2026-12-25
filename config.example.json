@@ -7,7 +7,7 @@
 
   "functionality_check": {
     "enabled": false,
-    "droppath": "${DROPPATH:-C:\\rededr\\data}",
+    "droppath": "${WHITELISTED_DROPPATH:-C:\\rededr\\data}",
     "require_callback": true,
     "callback": {
       "type": "adaptixc2",

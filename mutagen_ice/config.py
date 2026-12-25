@@ -4,7 +4,7 @@ import json
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .env import default_oracle_command, expand_env, load_env
+from .env import default_oracle_command, expand_env, load_env, oracle_backend
 
 # detonate.py handles the actual execution duration via --runtime. Python-side
 # timeouts are only hang guards: allow a fixed startup/upload margin on top of
@@ -449,8 +449,10 @@ def load_config(path: str | Path) -> Config:
     base = path.parent
     env = load_env(base)
     raw = expand_env(raw, env)
+    backend = None
     if "oracle_command" not in raw:
         raw["oracle_command"] = expand_env(default_oracle_command(env), env)
+        backend = oracle_backend(env)
 
     def resolve(p: str) -> Path:
         q = Path(p)
@@ -461,6 +463,21 @@ def load_config(path: str | Path) -> Config:
     c2_scenarios = parse_c2_scenarios(
         raw.pop("c2_scenarios", None), fallback=functionality_check
     )
+    if backend is not None:
+        # Backend-specific CLI options: e.g. detonatecmd.py waits for cloud
+        # absorption on oracle/scenario runs but not for the functionality check.
+        if functionality_check is not None and functionality_check.command is None:
+            functionality_check.command = expand_env(
+                backend.functionality_command(
+                    functionality_check.droppath, functionality_check.runtime_s
+                ),
+                env,
+            )
+        if c2_scenarios is not None and c2_scenarios.command is None:
+            c2_scenarios.command = expand_env(
+                backend.scenario_command(c2_scenarios.droppath, c2_scenarios.runtime_s),
+                env,
+            )
     work = resolve(raw.pop("work_dir", ".mutagen"))
     src_raw = raw.pop("source_path", None)
     source = resolve(src_raw) if src_raw else None

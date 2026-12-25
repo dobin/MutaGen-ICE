@@ -23,7 +23,7 @@ from .config import (
     derive_detonation_timeout_s,
 )
 from .oracle import _last_json_object
-from .util import format_command
+from .util import format_command, remove_cli_flag, set_cli_option
 
 log = logging.getLogger("mutagen_ice")
 
@@ -36,30 +36,22 @@ def derive_functionality_command(
     oracle_command: list[str],
     droppath: str | None = None,
     runtime_s: int | None = None,
+    *,
+    keep_wait_absorber: bool = False,
 ) -> list[str]:
-    """Reuse the oracle command (detonate.py) with a whitelisted drop path."""
+    """Reuse the oracle command with a whitelisted drop path and runtime.
+
+    Functionality checks only need execution/callback, so backend flags such as
+    ``--wait-absorber`` are stripped unless explicitly kept (scenarios).
+    """
     cmd = list(oracle_command)
+    if not keep_wait_absorber:
+        cmd = remove_cli_flag(cmd, "--wait-absorber")
     if droppath is not None:
-        cmd = _set_cli_option(cmd, "--droppath", droppath)
+        cmd = set_cli_option(cmd, "--droppath", droppath)
     if runtime_s is not None:
-        cmd = _set_cli_option(cmd, "--runtime", str(runtime_s))
+        cmd = set_cli_option(cmd, "--runtime", str(runtime_s))
     return cmd
-
-
-def _set_cli_option(command: list[str], flag: str, value: str) -> list[str]:
-    out = list(command)
-    for i, arg in enumerate(out):
-        if arg == flag:
-            if i + 1 < len(out):
-                out[i + 1] = value
-            else:
-                out.append(value)
-            return out
-        if arg.startswith(flag + "="):
-            out[i] = f"{flag}={value}"
-            return out
-    out.extend([flag, value])
-    return out
 
 
 @dataclass

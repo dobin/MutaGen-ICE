@@ -11,16 +11,19 @@ Strings in config files may reference them as ``${VAR}`` or ``${VAR:-default}``.
 
 from __future__ import annotations
 
-import json
 import os
 import re
-import shlex
+from dataclasses import dataclass, field
 from pathlib import Path
+
+from .util import set_cli_option
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 DEFAULT_DETONATE_PY = "/home/dobin/repos/detonate.py"
+DEFAULT_DETONATE_CMD = "/home/dobin/repos/detonatecmd.py"
 DEFAULT_DETONATOR_SERVER = "http://windev.lan:8080"
+DEFAULT_DETONATOR_URL = "http://localhost:8000"
 DEFAULT_CALLBACK_IP = "192.168.88.13"
 DEFAULT_DROPPATH = r"C:\rededr\data"
 
@@ -125,33 +128,153 @@ def expand_env(value, env: dict[str, str]):
     return value
 
 
+def _with_run_options(
+    command: list[str], droppath: str | None, runtime_s: int | None
+) -> list[str]:
+    cmd = list(command)
+    if droppath is not None:
+        cmd = set_cli_option(cmd, "--droppath", droppath)
+    if runtime_s is not None:
+        cmd = set_cli_option(cmd, "--runtime", str(runtime_s))
+    return cmd
+
+
+@dataclass(frozen=True)
+class DetonateAgentBackend:
+    """DetonatorAgent direct: ``detonate.py --server ... --file ... --json``."""
+
+    python: str
+    script: str
+    server: str
+    name: str = field(default="detonate", init=False)
+
+    def oracle_command(self) -> list[str]:
+        return [
+            self.python,
+            self.script,
+            "--file", "{exe}",
+            "--server", self.server,
+            "--json",
+        ]
+
+    def functionality_command(
+        self, droppath: str | None = None, runtime_s: int | None = None
+    ) -> list[str]:
+        # detonate.py's runtime includes EDR event absorption.
+        return _with_run_options(self.oracle_command(), droppath, runtime_s)
+
+    def scenario_command(
+        self, droppath: str | None = None, runtime_s: int | None = None
+    ) -> list[str]:
+        return self.functionality_command(droppath, runtime_s)
+
+
+@dataclass(frozen=True)
+class DetonatorApiBackend:
+    """Detonator API/router: ``detonatecmd.py --url ... --profile ...``."""
+
+    python: str
+    script: str
+    url: str
+    profile: str
+    name: str = field(default="detonatecmd", init=False)
+
+    def _command(self, *, wait_absorber: bool) -> list[str]:
+        cmd = [
+            self.python,
+            self.script,
+            "--url", self.url,
+            "--profile", self.profile,
+        ]
+        if wait_absorber:
+            cmd.append("--wait-absorber")
+        cmd.extend(["--json", "{exe}"])
+        return cmd
+
+    def oracle_command(self) -> list[str]:
+        # Oracle runs need the cloud-EDR absorber result (e.g. MDE).
+        return self._command(wait_absorber=True)
+
+    def functionality_command(
+        self, droppath: str | None = None, runtime_s: int | None = None
+    ) -> list[str]:
+        # Functionality only needs execution/callback, not delayed cloud alerts.
+        return _with_run_options(
+            self._command(wait_absorber=False), droppath, runtime_s
+        )
+
+    def scenario_command(
+        self, droppath: str | None = None, runtime_s: int | None = None
+    ) -> list[str]:
+        return _with_run_options(
+            self._command(wait_absorber=True), droppath, runtime_s
+        )
+
+
+OracleBackend = DetonateAgentBackend | DetonatorApiBackend
+
+_DETONATE_AGENT_NAMES = {"detonate", "detonate.py", "detonatoragent", "agent"}
+_DETONATOR_API_NAMES = {
+    "detonatecmd", "detonatecmd.py", "detonator", "detonatorcmd", "detonatorcmd.py",
+}
+
+
+def oracle_backend(env: dict[str, str]) -> OracleBackend:
+    """Select the oracle backend from ``.env``.
+
+    ``MUTAGEN_ORACLE_BACKEND`` explicitly selects ``detonate`` (detonate.py,
+    direct DetonatorAgent) or ``detonatecmd`` (detonatecmd.py, Detonator API).
+    When omitted, the basename of ``DETONATE_PY`` is used, preserving the
+    previous detonate.py default.
+    """
+    python = "python3"
+    detonate_py = env.get("DETONATE_PY") or DEFAULT_DETONATE_PY
+    kind = (env.get("MUTAGEN_ORACLE_BACKEND") or "").strip().lower()
+    if not kind:
+        kind = (
+            "detonatecmd"
+            if Path(detonate_py).name.lower().startswith("detonatecmd")
+            else "detonate"
+        )
+    if kind in _DETONATE_AGENT_NAMES:
+        return DetonateAgentBackend(
+            python=python,
+            script=detonate_py,
+            server=env.get("DETONATOR_SERVER") or DEFAULT_DETONATOR_SERVER,
+        )
+    if kind in _DETONATOR_API_NAMES:
+        script = env.get("DETONATE_CMD")
+        if not script:
+            script = (
+                detonate_py
+                if Path(detonate_py).name.lower().startswith("detonatecmd")
+                else DEFAULT_DETONATE_CMD
+            )
+        profile = (env.get("DETONATOR_PROFILE") or "").strip()
+        if not profile:
+            raise ValueError(
+                "DETONATOR_PROFILE is required for the detonatecmd oracle backend "
+                "(MUTAGEN_ORACLE_BACKEND=detonatecmd)"
+            )
+        return DetonatorApiBackend(
+            python=python,
+            script=script,
+            url=(
+                env.get("DETONATOR_URL")
+                or env.get("DETONATOR_SERVER")
+                or DEFAULT_DETONATOR_URL
+            ),
+            profile=profile,
+        )
+    raise ValueError(
+        f"unknown MUTAGEN_ORACLE_BACKEND {kind!r}; "
+        "expected 'detonate' or 'detonatecmd'"
+    )
+
+
 def default_oracle_command(env: dict[str, str]) -> list[str]:
-    """Build the shared DetonatorAgent oracle command from ``.env``.
+    """Build the shared oracle command from ``.env``.
 
     A plugin config can still set its own ``oracle_command`` to override this.
     """
-    override = env.get("MUTAGEN_ORACLE_COMMAND")
-    if override:
-        text = override.strip()
-        if text.startswith("["):
-            try:
-                command = json.loads(text)
-            except ValueError as exc:
-                raise ValueError(f"MUTAGEN_ORACLE_COMMAND is not valid JSON: {exc}") from exc
-            if not isinstance(command, list) or not all(isinstance(item, str) for item in command):
-                raise ValueError("MUTAGEN_ORACLE_COMMAND JSON must be a list of strings")
-            return command
-        command = shlex.split(text)
-        if not command:
-            raise ValueError("MUTAGEN_ORACLE_COMMAND is empty")
-        return command
-    python = env.get("DETONATE_PYTHON") or "python3"
-    detonate_py = env.get("DETONATE_PY") or DEFAULT_DETONATE_PY
-    server = env.get("DETONATOR_SERVER") or DEFAULT_DETONATOR_SERVER
-    return [
-        python,
-        detonate_py,
-        "--file", "{exe}",
-        "--server", server,
-        "--json",
-    ]
+    return oracle_backend(env).oracle_command()

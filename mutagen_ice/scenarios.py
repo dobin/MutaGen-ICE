@@ -128,7 +128,9 @@ class ScenarioRunner:
         self.command = (
             list(cfg.command)
             if cfg.command is not None
-            else derive_functionality_command(oracle_command, cfg.droppath, cfg.runtime_s)
+            else derive_functionality_command(
+                oracle_command, cfg.droppath, cfg.runtime_s, keep_wait_absorber=True
+            )
         )
         self.artifacts_dir = artifacts_dir
         self.exe_path = exe_path

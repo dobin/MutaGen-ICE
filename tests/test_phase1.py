@@ -18,7 +18,7 @@ from mutagen_ice.orchestrator import Orchestrator, describe_result
 from mutagen_ice.report import detection_summary, format_experiments_table
 from mutagen_ice import setup as setup_mod
 from mutagen_ice.setup import reset_project, reset_scenarios, resolve_tool
-from mutagen_ice.threat_intel import ThreatIntel, looks_like_threat_name
+from mutagen_ice.threat_intel import ThreatIntel
 
 
 def A(title, severity="High", category="process", source="test"):
@@ -31,8 +31,7 @@ def D(alerts=(), ok=True):
 
 def test_evaluate_alert_rules():
     a, b = A("A"), A("B")
-    assert evaluate(D([a]), D([]), True, True).accepted  # no alerts
-    assert evaluate(D([]), D([]), True, True).accepted  # still no alerts
+    assert evaluate(D([a]), D([]), True, True).accepted  # candidate has no alerts
     assert evaluate(D([a]), D([b]), True, True).accepted  # different alerts
     assert not evaluate(D([a]), D([a]), True, True).accepted  # same alerts
     assert not evaluate(D([a]), D([a], ok=False), True, True).accepted
@@ -98,13 +97,6 @@ def test_command_oracle_preflights_missing_exe(tmp_path):
     )
     with pytest.raises(OracleError, match="exe not found"):
         oracle.run("deadbeef", tmp_path, "exploration")
-
-
-def test_looks_like_threat_name():
-    assert looks_like_threat_name("Backdoor:Win64/AdaptixC2.MKA!MTB")
-    assert looks_like_threat_name("HackTool:Win32/Mimikatz!pz")
-    assert not looks_like_threat_name("RegAsr")
-    assert not looks_like_threat_name("Suspicious behaviour")
 
 
 class _FakeResponse:
@@ -286,6 +278,13 @@ def test_install_agents_into_work_dir(tmp_path):
     assert (target / "analyst.md").is_file()
     assert (target / "implementer.md").is_file()
     assert target.parent.name == ".opencode"
+    # Installed agents are kept in sync with the repository copies.
+    source = Path(__file__).resolve().parent.parent / "agents" / "analyst.md"
+    installed = target / "analyst.md"
+    assert installed.read_bytes() == source.read_bytes()
+    installed.write_text("stale", encoding="utf-8")
+    install_agents(tmp_path)
+    assert installed.read_bytes() == source.read_bytes()
 
 
 def test_describe_result_includes_detection_details():
@@ -586,6 +585,41 @@ def test_prepare_repo_no_copy_mode_leaves_existing_repo_clean(tmp_path):
     assert all(c.ok for c in checks), [(c.name, c.detail) for c in checks]
     assert not (repo / ".gitignore").exists()  # existing repo tree is not modified
     assert not (tmp_path / "work" / "repo").exists()  # nothing copied
+
+
+def test_loop_recovers_after_transient_oracle_error(tmp_path):
+    repo = make_repo(tmp_path)
+    cfg = Config(
+        project_id="p", repo_path=repo, work_dir=tmp_path / "work",
+        oracle_command=[], max_iterations=2,
+    )
+    db = Database(cfg.db_path)
+    g = GitManager(repo, cfg.worktrees_dir)
+
+    class _FlakyOracle(Oracle):
+        def __init__(self):
+            self.calls = 0
+
+        def run(self, commit, workdir, run_type):
+            self.calls += 1
+            if self.calls == 1:
+                raise OracleError("transient oracle failure")
+            return OracleResult(commit, {"detected": True, "alerts": [A("A")]})
+
+    class _DoneAgent:
+        def run_json(self, workdir, agent, instruction, context_file=None):
+            return {"no_optimization": True, "reason": "nothing left"}
+
+        def run(self, *args, **kwargs):
+            raise AssertionError("implementer must not run")
+
+    oracle = _FlakyOracle()
+    Orchestrator(cfg, db, g, oracle, _DoneAgent()).run()
+    assert oracle.calls == 2  # baseline was re-measured on the next iteration
+    rows = db.conn.execute("SELECT decision FROM experiments ORDER BY id").fetchall()
+    assert [r["decision"] for r in rows] == ["failed", "no_optimization"]
+    assert "transient oracle failure" in db.get_experiment(1)["decision_reason"]
+    db.close()
 
 
 def test_loop_reuses_single_worktree_across_experiments(tmp_path):

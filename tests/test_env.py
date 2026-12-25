@@ -69,10 +69,33 @@ def test_default_oracle_command_uses_shared_env():
         "--json",
     ]
     env["DETONATE_PYTHON"] = "/usr/bin/python3"
-    env["MUTAGEN_ORACLE_COMMAND"] = (
-        '["python3", "/x/detonate.py", "--file", "{exe}", "--server", "http://x", "--json"]'
-    )
-    assert default_oracle_command(env)[1] == "/x/detonate.py"
+    assert default_oracle_command(env)[0] == "/usr/bin/python3"
+    env["MUTAGEN_ORACLE_COMMAND"] = '["python3", "/x/detonate.py", "--file", "{exe}"]'
+    assert default_oracle_command(env) == ["python3", "/x/detonate.py", "--file", "{exe}"]
+    env["MUTAGEN_ORACLE_COMMAND"] = "/usr/bin/python3 /x/detonate.py --json"
+    assert default_oracle_command(env) == ["/usr/bin/python3", "/x/detonate.py", "--json"]
+
+
+@pytest.mark.parametrize(
+    ("value", "message"),
+    [
+        ("[not-json", "not valid JSON"),
+        ('["python3", 1]', "list of strings"),
+        ("   ", "empty"),
+    ],
+)
+def test_default_oracle_command_rejects_invalid_override(value, message):
+    with pytest.raises(ValueError, match=message):
+        default_oracle_command({"MUTAGEN_ORACLE_COMMAND": value})
+
+
+def test_load_env_reads_dotenv_next_to_config(tmp_path, monkeypatch):
+    monkeypatch.delenv("MUTAGEN_ENV_FILE", raising=False)
+    cfg_dir = tmp_path / "project"
+    cfg_dir.mkdir()
+    (cfg_dir / ".env").write_text("MUTAGEN_TEST_LOCAL=local-value\n", encoding="utf-8")
+    monkeypatch.delenv("MUTAGEN_TEST_LOCAL", raising=False)
+    assert load_env(cfg_dir)["MUTAGEN_TEST_LOCAL"] == "local-value"
 
 
 def test_load_config_expands_shared_env_and_defaults_oracle(tmp_path, monkeypatch):

@@ -291,6 +291,93 @@ def test_functionality_snapshot_failure_is_check_error(tmp_path):
         verifier.check("deadbeef", workdir, "verification")
 
 
+def test_functionality_missing_exe_is_config_error(tmp_path):
+    workdir = tmp_path / "wt"
+    workdir.mkdir()
+    cfg = FunctionalityCheckConfig(
+        command=[sys.executable, "-c", _exec_ok_script()], require_callback=False
+    )
+    verifier = FunctionalityVerifier(cfg, [], tmp_path / "artifacts", exe_path="missing.exe")
+    with pytest.raises(FunctionalityError, match="exe not found"):
+        verifier.check("deadbeef", workdir, "verification")
+
+
+@pytest.mark.parametrize(
+    ("script", "message"),
+    [
+        ("import sys; print('compile exploded'); sys.exit(2)", "exited 2"),
+        ("print('not json')", "not valid JSON"),
+        (
+            "import json; print(json.dumps(dict(status='error', error='harness offline')))",
+            "harness offline",
+        ),
+    ],
+)
+def test_functionality_command_failures_raise_config_error(tmp_path, script, message):
+    workdir = tmp_path / "wt"
+    workdir.mkdir()
+    cfg = FunctionalityCheckConfig(
+        command=[sys.executable, "-c", script], require_callback=False
+    )
+    verifier = FunctionalityVerifier(cfg, [], tmp_path / "artifacts")
+    with pytest.raises(FunctionalityError, match=message) as err:
+        verifier.check("deadbeef", workdir, "verification")
+    assert "artifact:" in str(err.value)
+
+
+def test_functionality_invalid_placeholder_is_config_error(tmp_path):
+    workdir = tmp_path / "wt"
+    workdir.mkdir()
+    cfg = FunctionalityCheckConfig(command=["echo", "{unknown}"], require_callback=False)
+    verifier = FunctionalityVerifier(cfg, [], tmp_path / "artifacts")
+    with pytest.raises(FunctionalityError, match="placeholder"):
+        verifier.check("deadbeef", workdir, "verification")
+
+
+def test_functionality_timeout_reports_command_and_workdir(tmp_path, monkeypatch):
+    import mutagen_ice.functionality as fn
+
+    workdir = tmp_path / "wt"
+    workdir.mkdir()
+    cfg = FunctionalityCheckConfig(
+        command=[sys.executable, "-c", _exec_ok_script()],
+        timeout_s=5,
+        require_callback=False,
+    )
+    verifier = FunctionalityVerifier(cfg, [], tmp_path / "artifacts")
+
+    def fake_run(cmd, **kwargs):
+        raise subprocess.TimeoutExpired(cmd, kwargs["timeout"])
+
+    monkeypatch.setattr(fn.subprocess, "run", fake_run)
+    with pytest.raises(FunctionalityError, match="timed out after 5s"):
+        verifier.check("deadbeef", workdir, "verification")
+
+
+def test_functionality_callback_poll_failure_is_check_error(tmp_path):
+    workdir = tmp_path / "wt"
+    workdir.mkdir()
+    (workdir / "app.exe").write_text("x")
+
+    class _BrokenWait:
+        label = "AdaptixC2 beacon"
+
+        def snapshot(self):
+            return set()
+
+        def wait_for_new_callback(self, before_ids, timeout_s=None):
+            raise CallbackError("session expired")
+
+    cfg = FunctionalityCheckConfig(
+        command=[sys.executable, "-c", _exec_ok_script()], require_callback=True
+    )
+    verifier = FunctionalityVerifier(
+        cfg, [], tmp_path / "artifacts", exe_path="app.exe", client=_BrokenWait()
+    )
+    with pytest.raises(FunctionalityError, match="callback check failed: session expired"):
+        verifier.check("deadbeef", workdir, "verification")
+
+
 def test_functionality_result_detected_flag():
     detected = FunctionalityResult(
         False,
@@ -512,6 +599,67 @@ def test_orchestrator_aborts_when_baseline_functionality_still_detected(tmp_path
     rows = db.experiments("p")
     assert len(rows) == 1
     assert rows[0]["decision"] == "failed"
+    db.close()
+
+
+def test_orchestrator_rejects_candidate_when_build_fails_without_oracle(tmp_path):
+    repo = _make_repo(tmp_path)
+    build_script = (
+        "import pathlib, sys; "
+        "changed = pathlib.Path('x.txt').read_text() != 'orig'; "
+        "print('build failed' if changed else 'build ok'); "
+        "sys.exit(1 if changed else 0)"
+    )
+    cfg = Config(
+        project_id="p", repo_path=repo, work_dir=tmp_path / "work",
+        oracle_command=[], build_command=[sys.executable, "-c", build_script],
+        max_iterations=1,
+    )
+    db = Database(cfg.db_path)
+    g = GitManager(repo, cfg.worktrees_dir)
+    start = g.resolve("HEAD")
+    oracle = _FakeOracle([[A("A")], [A("B")]])
+    best = Orchestrator(cfg, db, g, oracle, _FakeAgent()).run()
+    assert best == start
+    assert oracle.runs == 1  # candidate build failed, so verification was skipped
+    row = db.get_experiment(1)
+    assert row["decision"] == "rejected"
+    assert row["decision_reason"] == "build failed"
+    verification = json.loads(row["verification_result"])
+    assert verification["candidate"] is None
+    assert "build failed" in verification["build_output"]
+    db.close()
+
+
+def test_orchestrator_rejects_incomplete_hypothesis(tmp_path):
+    repo = _make_repo(tmp_path)
+    cfg = Config(
+        project_id="p", repo_path=repo, work_dir=tmp_path / "work",
+        oracle_command=[], max_iterations=1,
+    )
+    db = Database(cfg.db_path)
+    g = GitManager(repo, cfg.worktrees_dir)
+    oracle = _FakeOracle([[A("A")]])
+
+    class _IncompleteAnalyst:
+        def __init__(self):
+            self.implemented = False
+
+        def run_json(self, workdir, agent, instruction, context_file=None):
+            return {"hypothesis": "missing required fields"}
+
+        def run(self, *args, **kwargs):
+            self.implemented = True
+            return "should not run"
+
+    agent = _IncompleteAnalyst()
+    Orchestrator(cfg, db, g, oracle, agent).run()
+    assert oracle.runs == 1
+    assert agent.implemented is False
+    row = db.get_experiment(1)
+    assert row["state"] == "FAILED"
+    assert row["decision"] == "failed"
+    assert "missing required fields" in row["decision_reason"]
     db.close()
 
 

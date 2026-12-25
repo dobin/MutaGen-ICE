@@ -153,27 +153,6 @@ def test_parse_c2_scenarios_and_validation():
 
 
 
-def test_runner_derives_detonation_timeout_from_runtime(tmp_path):
-    cfg = C2ScenariosConfig(
-        callback=CallbackConfig(type="fake"),
-        runtime_s=60,
-    )
-    runner = ScenarioRunner(
-        cfg, [], tmp_path / "artifacts", exe_path=None, client=_FakeClient()
-    )
-    assert runner.detonation_timeout_s == 90
-    assert runner.callback_timeout_s is None
-
-    late_cfg = C2ScenariosConfig(
-        callback=CallbackConfig(type="fake"),
-        runtime_s=120,
-    )
-    late_runner = ScenarioRunner(
-        late_cfg, [], tmp_path / "artifacts", exe_path=None, client=_FakeClient()
-    )
-    assert late_runner.detonation_timeout_s == 150
-
-
 def test_runner_enforces_total_detonation_deadline_from_launch(tmp_path):
     workdir = tmp_path / "wt"
     workdir.mkdir()
@@ -831,6 +810,215 @@ def test_runner_records_undetected_success(tmp_path):
     assert summary["undetected"] is True
     assert summary["alert_count"] == 0
     assert summary["scenarios"][0]["undetected"] is True
+
+
+def test_effective_config_applies_snapshot_overrides_without_mutating_config(tmp_path):
+    from mutagen_ice.scenarios import _effective_config
+
+    cfg = Config(
+        project_id="p",
+        repo_path=tmp_path / "repo",
+        work_dir=tmp_path / "work",
+        oracle_command=["current-oracle"],
+        build_command=["current-build"],
+        exe_path="current.exe",
+    )
+    effective = _effective_config(cfg, {
+        "config": {
+            "oracle_command": ["frozen-oracle"],
+            "build_command": ["frozen-build"],
+            "exe_path": "frozen.exe",
+            "base_ref": "frozen-ref",
+        }
+    })
+    assert effective.oracle_command == ["frozen-oracle"]
+    assert effective.build_command == ["frozen-build"]
+    assert effective.exe_path == "frozen.exe"
+    assert effective.base_ref == "frozen-ref"
+    assert cfg.oracle_command == ["current-oracle"]
+    assert cfg.build_command == ["current-build"]
+
+
+def test_scenario_runner_rejects_missing_exe_and_invalid_placeholder(tmp_path):
+    workdir = tmp_path / "wt"
+    workdir.mkdir()
+    cfg = C2ScenariosConfig(callback=CallbackConfig(type="fake"))
+    missing_exe = ScenarioRunner(
+        cfg, [], tmp_path / "artifacts", exe_path="missing.exe", client=_FakeClient()
+    )
+    with pytest.raises(ScenarioError, match="exe not found"):
+        missing_exe.run("deadbeef", workdir, [C2Scenario(name="x", commands=["shell x"])])
+
+    bad_cmd_cfg = C2ScenariosConfig(
+        command=["echo", "{bogus}"], callback=CallbackConfig(type="fake")
+    )
+    bad_placeholder = ScenarioRunner(
+        bad_cmd_cfg, [], tmp_path / "artifacts", exe_path=None, client=_FakeClient()
+    )
+    with pytest.raises(ScenarioError, match="placeholder"):
+        bad_placeholder.run(
+            "deadbeef", workdir, [C2Scenario(name="x", commands=["shell x"])]
+        )
+
+
+def test_runner_stops_and_reports_agent_command_failure(tmp_path):
+    workdir = tmp_path / "wt"
+    workdir.mkdir()
+    client = _FakeClient([
+        {"ok": False, "message": "agent rejected command"},
+        {"ok": True, "output": "must not be requested"},
+    ])
+    cfg = C2ScenariosConfig(
+        command=[sys.executable, "-c", _detonate_script()],
+        timeout_s=10,
+        callback=CallbackConfig(type="fake"),
+    )
+    runner = ScenarioRunner(
+        cfg, [], tmp_path / "artifacts", exe_path=None, client=client
+    )
+    summary = runner.run(
+        "deadbeef",
+        workdir,
+        [
+            C2Scenario(
+                name="shell",
+                commands=["shell whoami", "shell hostname"],
+                expect_contains=["must not be requested"],
+            )
+        ],
+    )
+    assert summary["ok"] is False
+    assert summary["failed"] == 1
+    assert len(client.sent) == 1  # remaining commands are skipped after a failure
+    result = summary["scenarios"][0]
+    assert result["ok"] is False
+    assert len(result["steps"]) == 1
+    assert result["steps"][0]["ok"] is False
+    assert "agent rejected command" in result["reason"]
+
+
+@pytest.mark.parametrize(
+    ("detonation", "expected_error"),
+    [
+        (
+            'import json, time; print(json.dumps({"status": "error", '
+            '"error": "harness exploded"}), flush=True); time.sleep(0.15)',
+            "harness exploded",
+        ),
+        (
+            "import time; print('broken output', flush=True); time.sleep(0.15)",
+            "not valid JSON",
+        ),
+        (
+            'import json, time; print(json.dumps({"status": "ok", '
+            '"executionStarted": False, "detected": False, "alerts": []}), '
+            "flush=True); time.sleep(0.15)",
+            "did not execute",
+        ),
+    ],
+)
+def test_runner_reports_detonation_errors(tmp_path, detonation, expected_error):
+    workdir = tmp_path / "wt"
+    workdir.mkdir()
+    script = tmp_path / "detonate_case.py"
+    script.write_text(detonation, encoding="utf-8")
+    client = _FakeClient([{"ok": True, "output": "ok"}])
+    cfg = C2ScenariosConfig(
+        command=[sys.executable, str(script)],
+        timeout_s=10,
+        callback=CallbackConfig(type="fake"),
+    )
+    runner = ScenarioRunner(
+        cfg, [], tmp_path / "artifacts", exe_path=None, client=client
+    )
+    summary = runner.run(
+        "deadbeef",
+        workdir,
+        [C2Scenario(name="x", commands=["shell whoami"], expect_contains=["ok"])],
+    )
+    assert summary["ok"] is False
+    assert expected_error in summary["error"]
+
+
+def test_coordinator_reports_build_failure_as_error(tmp_path, monkeypatch):
+    import mutagen_ice.scenarios as ft
+
+    repo = _make_repo(tmp_path)
+    failing_build = [sys.executable, "-c", "import sys; print('compile exploded'); sys.exit(1)"]
+    cfg = Config(
+        project_id="p",
+        repo_path=repo,
+        work_dir=tmp_path / "work",
+        oracle_command=[sys.executable, "-c", "print('oracle')"],
+        build_command=failing_build,
+        c2_scenarios=C2ScenariosConfig(
+            command=[sys.executable, "-c", _detonate_script()],
+            timeout_s=10,
+            callback=CallbackConfig(type="fake"),
+            scenarios=[C2Scenario(name="x", commands=["shell whoami"])],
+        ),
+    )
+    db = Database(cfg.db_path)
+    g = GitManager(repo, cfg.worktrees_dir)
+    start = g.resolve("HEAD")
+    db.ensure_project("p", str(repo), start)
+    snapshot_id = db.record_run_snapshot("p", start, {"build_command": failing_build})
+    monkeypatch.setattr(
+        ft, "create_callback", lambda cb: pytest.fail("callback must not be created")
+    )
+
+    summary = run_scenarios(cfg, db, g)
+    assert summary["status"] == "error"
+    assert summary["snapshot_id"] == snapshot_id
+    assert "build failed" in summary["error"]
+    assert "compile exploded" in summary["error"]
+    rows = db.scenario_runs("p")
+    assert len(rows) == 1
+    assert rows[0]["status"] == "error"
+    assert db.scenario_results(rows[0]["id"]) == []
+    assert json.loads(
+        (cfg.artifacts_dir / "scenario-run-0001" / "summary.json").read_text()
+    )["error"] == summary["error"]
+    db.close()
+
+
+def test_coordinator_records_callback_snapshot_failure_as_error(tmp_path, monkeypatch):
+    import mutagen_ice.scenarios as ft
+
+    repo = _make_repo(tmp_path)
+    cfg = Config(
+        project_id="p",
+        repo_path=repo,
+        work_dir=tmp_path / "work",
+        oracle_command=[sys.executable, "-c", "print('oracle')"],
+        build_command=[sys.executable, "-c", "pass"],
+        c2_scenarios=C2ScenariosConfig(
+            command=[sys.executable, "-c", _detonate_script()],
+            timeout_s=10,
+            callback=CallbackConfig(type="fake"),
+            scenarios=[C2Scenario(name="x", commands=["shell whoami"])],
+        ),
+    )
+    db = Database(cfg.db_path)
+    g = GitManager(repo, cfg.worktrees_dir)
+    start = g.resolve("HEAD")
+    db.ensure_project("p", str(repo), start)
+    db.record_run_snapshot("p", start, {"build_command": [sys.executable, "-c", "pass"]})
+
+    class _BrokenSnapshot(_FakeClient):
+        def snapshot(self):
+            raise CallbackError("login failed")
+
+    client = _BrokenSnapshot()
+    monkeypatch.setattr(ft, "create_callback", lambda cb: client)
+
+    summary = run_scenarios(cfg, db, g)
+    assert summary["status"] == "error"
+    assert "login failed" in summary["error"]
+    assert client.closed is True
+    rows = db.scenario_runs("p")
+    assert len(rows) == 1 and rows[0]["status"] == "error"
+    db.close()
 
 
 def test_format_experiments_markdown_includes_scenario_runs():

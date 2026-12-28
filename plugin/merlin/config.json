@@ -2,8 +2,6 @@
   "project_id": "merlin",
 
   "source_path": "/home/dobin/repos/merlin-agent",
-  "repo_path": "/home/dobin/repos/Mutagen-ICE/.mutagen/merlin/repo",
-  "work_dir": "/home/dobin/repos/Mutagen-ICE/.mutagen/merlin",
 
   "build_command": [
     "/home/dobin/repos/Mutagen-ICE/plugin/merlin/agent_compile.py",

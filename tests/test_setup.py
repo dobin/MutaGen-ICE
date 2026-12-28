@@ -112,3 +112,22 @@ def test_run_step_handles_skip_success_failure_and_missing_command(tmp_path, mon
     timed_out = orchestrator.run_step([sys.executable, "-c", "pass"], tmp_path, 1)
     assert not timed_out.ok
     assert "timed out after 1s" in timed_out.output
+
+
+def test_git_refs_are_scoped_per_project(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+    (repo / "x.txt").write_text("x", encoding="utf-8")
+    subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+    subprocess.run(
+        ["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init"],
+        cwd=repo, check=True,
+    )
+    ga = GitManager(repo, tmp_path / "wa", "proj_a")
+    gb = GitManager(repo, tmp_path / "wb", "proj_b")
+    commit = ga.resolve("HEAD")
+    ga.tag("experiment-0001", commit)
+    gb.tag("experiment-0001", commit)
+    assert ga.mutagen_refs() == ["refs/mutagen/proj_a/experiment-0001"]
+    assert gb.mutagen_refs() == ["refs/mutagen/proj_b/experiment-0001"]

@@ -128,6 +128,24 @@ class Config:
 PROJECTS_DIR = Path(__file__).resolve().parent.parent / "projects"
 
 
+def validate_project_id(project_id: str) -> str:
+    if not isinstance(project_id, str) or not project_id.strip():
+        raise ValueError("project_id is required")
+    project_id = project_id.strip()
+    if project_id in (".", "..") or Path(project_id).name != project_id:
+        raise ValueError(f"project_id must be a single directory name, got {project_id!r}")
+    if not all(ch.isalnum() or ch in "._-" for ch in project_id):
+        raise ValueError(
+            "project_id may only contain letters, digits, '_', '.', and '-'"
+        )
+    return project_id
+
+
+def default_work_dir(project_id: str) -> Path:
+    """Central per-project state directory: projects/<project_id>/."""
+    return (PROJECTS_DIR / validate_project_id(project_id)).resolve()
+
+
 def resolve_config_path(arg: str | Path) -> Path:
     """Accept a config file path or a registered project name (projects/<name>/config.json)."""
     p = Path(arg)
@@ -140,12 +158,20 @@ def resolve_config_path(arg: str | Path) -> Path:
 
 
 def register_project(config_file: str | Path, cfg: Config) -> Path:
-    """Copy the config to projects/<project_id>/config.json with all paths made absolute."""
+    """Copy the config to projects/<project_id>/config.json.
+
+    Explicitly configured paths are made absolute because the registered config
+    lives in a different directory than the plugin config it came from. Paths
+    derived from ``project_id`` (central ``work_dir``, ``repo_path`` under it)
+    are intentionally left out so they keep following ``project_id``.
+    """
     raw = json.loads(Path(config_file).read_text(encoding="utf-8"))
-    raw["repo_path"] = str(cfg.repo_path)
-    raw["work_dir"] = str(cfg.work_dir)
     if cfg.source_path:
         raw["source_path"] = str(cfg.source_path)
+    if "repo_path" in raw:
+        raw["repo_path"] = str(cfg.repo_path)
+    if "work_dir" in raw:
+        raw["work_dir"] = str(cfg.work_dir)
     dest = PROJECTS_DIR / cfg.project_id / "config.json"
     dest.parent.mkdir(parents=True, exist_ok=True)
     dest.write_text(json.dumps(raw, indent=2) + "\n", encoding="utf-8")
@@ -493,12 +519,22 @@ def load_config(path: str | Path) -> Config:
                 backend.scenario_command(c2_scenarios.droppath, c2_scenarios.runtime_s),
                 env,
             )
-    work = resolve(raw.pop("work_dir", ".mutagen"))
+    project_id = raw.get("project_id")
+    if not isinstance(project_id, str) or not project_id.strip():
+        raise ValueError("config needs project_id")
+    project_id = validate_project_id(project_id)
+    raw["project_id"] = project_id
+    work_raw = raw.pop("work_dir", None)
+    if work_raw is None:
+        # Central default: each project_id gets its own directory under projects/.
+        work = default_work_dir(project_id)
+    else:
+        work = resolve(str(work_raw))
     src_raw = raw.pop("source_path", None)
     source = resolve(src_raw) if src_raw else None
     repo_raw = raw.pop("repo_path", None)
     if repo_raw:
-        repo = resolve(repo_raw)
+        repo = resolve(str(repo_raw))
     elif source:
         repo = work / "repo"  # local working copy
     else:

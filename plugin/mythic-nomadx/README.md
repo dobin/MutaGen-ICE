@@ -137,7 +137,7 @@ only contain identity/telemetry fields plus `payload_uuid` and `payload_type`.
 
 `config.json` uses:
 - source: `/home/dobin/repos/NomadX`
-- work tree (isolated from other projects): `.mutagen/mythic-nomadx/`
+- work tree (isolated from other projects): `projects/mythic_nomadx_verify/`
 - build: `plugin/mythic-nomadx/agent_compile.py` with `--source .`
 - output: `dist/nomadx.exe`
 - callback detection: `type: "mythic-nomadx"`, `payload_type: "nomadx"`

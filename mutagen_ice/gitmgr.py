@@ -12,9 +12,12 @@ class GitError(RuntimeError):
 class GitManager:
     """Never touches the original working tree: all candidates live in worktrees."""
 
-    def __init__(self, repo: Path, worktrees_dir: Path):
+    def __init__(self, repo: Path, worktrees_dir: Path, project_id: str | None = None):
         self.repo = repo
         self.worktrees_dir = worktrees_dir
+        # Scope candidate refs per project so several project_ids can share an
+        # existing repo (no-copy mode) without overwriting each other's history.
+        self.ref_prefix = f"refs/mutagen/{project_id}" if project_id else "refs/mutagen"
 
     def _git(self, *args: str, cwd: Path | None = None) -> str:
         r = subprocess.run(
@@ -64,6 +67,9 @@ class GitManager:
             pass
         self._git("worktree", "prune")
 
+    def prune_worktrees(self) -> None:
+        self._git("worktree", "prune")
+
     def has_changes(self, workdir: Path) -> bool:
         return bool(self._git("status", "--porcelain", cwd=workdir))
 
@@ -77,13 +83,13 @@ class GitManager:
 
     def tag(self, name: str, commit: str) -> None:
         """Keep a ref so candidate commits survive worktree removal and gc."""
-        self._git("update-ref", f"refs/mutagen/{name}", commit)
+        self._git("update-ref", f"{self.ref_prefix}/{name}", commit)
 
     def delete_ref(self, ref: str) -> None:
         self._git("update-ref", "-d", ref)
 
     def mutagen_refs(self) -> list[str]:
-        out = self._git("for-each-ref", "--format=%(refname)", "refs/mutagen/")
+        out = self._git("for-each-ref", "--format=%(refname)", f"{self.ref_prefix}/")
         return [r for r in out.splitlines() if r.strip()]
 
     def diff(self, base: str, head: str) -> str:

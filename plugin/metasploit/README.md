@@ -12,7 +12,7 @@ Metasploit Framework integration plugin for MutaGen-ICE, targeting a
 | `callback.py` | `metasploit` callback plugin: authenticates to the running msfconsole's `msgrpc` plugin over HTTP MessagePack RPC, polls `session.list` for `functionality_check`, and drives Meterpreter commands through `session.meterpreter_run_single` / `session.interactive_read` for `c2_scenarios`. |
 | `requirements.txt` | Third-party Python dependency for `callback.py` (`msgpack`). |
 | `config.json` | Example MutaGen-ICE project config for `~/repos/metasploit-framework`, `windows/x64/meterpreter_reverse_http` (stageless) on `192.168.88.13:8888`, and `msgrpc` on `127.0.0.1:55552`. |
-| `config_staged.json` | Same example using the staged payload `windows/x64/meterpreter/reverse_http` in a separate `.mutagen/metasploit_staged/` work tree. |
+| `config_staged.json` | Same example using the staged payload `windows/x64/meterpreter/reverse_http` in a separate `projects/metasploit_staged/` work tree. |
 | `interfacing.md` | Notes on the `msgrpc` RPC protocol and payload generation. |
 
 ## Python dependencies
@@ -219,8 +219,8 @@ Meterpreter session ID continues after migration.
 supply them explicitly.
 
 `config.json` (stageless) uses:
-- source: `/home/dobin/repos/metasploit-framework` (copied to `.mutagen/metasploit/repo`),
-- work tree: `.mutagen/metasploit/`,
+- source: `/home/dobin/repos/metasploit-framework` (copied to `projects/metasploit/repo`),
+- work tree: `projects/metasploit/`,
 - build: `plugin/metasploit/agent_compile.py --root .` with
   `windows/x64/meterpreter_reverse_http`, `LHOST=192.168.88.13`, `LPORT=8888`,
   format `exe`,
@@ -229,7 +229,7 @@ supply them explicitly.
 
 `config_staged.json` uses the staged payload
 `windows/x64/meterpreter/reverse_http` and a separate work tree
-(`.mutagen/metasploit_staged/`, `project_id: "metasploit_staged"`). The
+(`projects/metasploit_staged/`, `project_id: "metasploit_staged"`). The
 handler must then use the matching staged payload name; the handler serves the
 second-stage Meterpreter DLL from its own framework's `metasploit-payloads`
 binaries.

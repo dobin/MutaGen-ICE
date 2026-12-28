@@ -287,6 +287,87 @@ def test_load_config_oracle_runtime_is_default_for_functionality_and_scenarios(
         write_cfg("bad.json", runtime=0)
 
 
+def test_load_config_defaults_to_central_project_work_dir(tmp_path, monkeypatch):
+    import mutagen_ice.config as config_mod
+
+    projects = tmp_path / "projects"
+    monkeypatch.setattr(config_mod, "PROJECTS_DIR", projects)
+    source = tmp_path / "source"
+    source.mkdir()
+    cfg_file = tmp_path / "config.json"
+    cfg_file.write_text(json.dumps({
+        "project_id": "my_proj",
+        "source_path": str(source),
+    }), encoding="utf-8")
+
+    cfg = load_config(cfg_file)
+    assert cfg.project_id == "my_proj"
+    assert cfg.work_dir == (projects / "my_proj").resolve()
+    assert cfg.repo_path == (projects / "my_proj" / "repo").resolve()
+    assert cfg.source_path == source.resolve()
+
+
+def test_load_config_keeps_distinct_project_ids_in_distinct_dirs(tmp_path, monkeypatch):
+    import mutagen_ice.config as config_mod
+
+    projects = tmp_path / "projects"
+    monkeypatch.setattr(config_mod, "PROJECTS_DIR", projects)
+    source = tmp_path / "source"
+    source.mkdir()
+    configs = []
+    for project_id in ("test_a", "test_b"):
+        path = tmp_path / f"{project_id}.json"
+        path.write_text(json.dumps({
+            "project_id": project_id,
+            "source_path": str(source),
+        }), encoding="utf-8")
+        configs.append(load_config(path))
+    a, b = configs
+    assert a.work_dir != b.work_dir
+    assert a.repo_path != b.repo_path
+    assert a.work_dir == (projects / "test_a").resolve()
+    assert b.work_dir == (projects / "test_b").resolve()
+
+
+def test_register_project_keeps_derived_paths_following_project_id(tmp_path, monkeypatch):
+    import mutagen_ice.config as config_mod
+    from mutagen_ice.config import register_project
+
+    projects = tmp_path / "projects"
+    monkeypatch.setattr(config_mod, "PROJECTS_DIR", projects)
+    source = tmp_path / "source"
+    source.mkdir()
+    cfg_file = tmp_path / "config.json"
+    cfg_file.write_text(json.dumps({
+        "project_id": "proj",
+        "source_path": str(source),
+    }), encoding="utf-8")
+    cfg = load_config(cfg_file)
+
+    dest = register_project(cfg_file, cfg)
+    assert dest == projects / "proj" / "config.json"
+    raw = json.loads(dest.read_text(encoding="utf-8"))
+    assert raw["source_path"] == str(source.resolve())
+    assert "work_dir" not in raw
+    assert "repo_path" not in raw
+    reloaded = load_config(dest)
+    assert reloaded.work_dir == cfg.work_dir
+    assert reloaded.repo_path == cfg.repo_path
+
+
+def test_load_config_rejects_unsafe_project_id(tmp_path, monkeypatch):
+    import mutagen_ice.config as config_mod
+
+    monkeypatch.setattr(config_mod, "PROJECTS_DIR", tmp_path / "projects")
+    cfg_file = tmp_path / "config.json"
+    cfg_file.write_text(json.dumps({
+        "project_id": "../escape",
+        "source_path": str(tmp_path),
+    }), encoding="utf-8")
+    with pytest.raises(ValueError, match="project_id"):
+        load_config(cfg_file)
+
+
 def test_plugin_configs_use_shared_env(monkeypatch):
     from pathlib import Path
 

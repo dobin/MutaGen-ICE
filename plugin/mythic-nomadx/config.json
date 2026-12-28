@@ -2,8 +2,6 @@
   "project_id": "mythic_nomadx_verify",
 
   "source_path": "/home/dobin/repos/NomadX",
-  "repo_path": "/home/dobin/repos/Mutagen-ICE/.mutagen/mythic-nomadx/repo",
-  "work_dir": "/home/dobin/repos/Mutagen-ICE/.mutagen/mythic-nomadx",
 
   "build_command": [
     "/home/dobin/repos/Mutagen-ICE/plugin/mythic-nomadx/agent_compile.py",

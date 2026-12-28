@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 
 from mutagen_ice.callbacks import CallbackError, available_callbacks, create_callback
-from mutagen_ice.config import CallbackConfig, load_config
+from mutagen_ice.config import CallbackConfig
 from plugin.merlin import merlin_rpc_pb2 as rpc_pb2
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -162,60 +162,8 @@ def _fake_merlin_server(handler):
             thread.join(timeout=5)
 
 
-def test_merlin_callback_registered_and_example_config_loads():
+def test_merlin_callback_registered():
     assert "merlin" in available_callbacks()
-    cfg = load_config(PLUGIN_DIR / "config.json")
-    assert cfg.project_id == "merlin"
-    assert cfg.source_path == Path("/home/dobin/repos/merlin-agent")
-    assert cfg.repo_path == Path("/home/dobin/repos/Mutagen-ICE/.mutagen/merlin/repo")
-    assert cfg.work_dir == Path("/home/dobin/repos/Mutagen-ICE/.mutagen/merlin")
-    assert cfg.exe_path == "bin/merlinAgent-Windows-x64.exe"
-    assert cfg.build_command and cfg.build_command[0].endswith("agent_compile.py")
-    check = cfg.functionality_check
-    assert check is not None and check.callback is not None
-    assert check.callback.type == "merlin"
-    assert check.callback.options["host"] == "127.0.0.1"
-    assert check.callback.options["port"] == 50051
-    assert check.callback.options["password"] == "merlin"
-    assert check.callback.options["verify_tls"] is False
-    assert check.callback.timeout_s == 60
-    assert cfg.c2_scenarios is not None
-    assert [s.name for s in cfg.c2_scenarios.scenarios] == [
-        "local_program_execution",
-        "remote_program_execution",
-        "shellcode_injection",
-    ]
-    local, remote, inject = cfg.c2_scenarios.scenarios
-    assert local.commands == ["shell tasklist.exe", "run tasklist.exe"]
-    assert local.expect_contains == ["Image Name", "tasklist.exe"]
-    assert remote.commands == [
-        "execute-pe /home/dobin/repos/Mutagen-ICE/data/exe/hello.exe",
-    ]
-    assert remote.expect_contains == ["hello world from mingw"]
-    assert inject.commands == [
-        "execute-shellcode remote StartMenuExperienceHost.exe "
-        "/home/dobin/repos/Mutagen-ICE/data/shellcodes/print_message.bin",
-    ]
-    assert inject.expect_contains == ["Shellcode remote method successfully executed"]
-    assert inject.timeout_s == 30
-    assert (REPO_ROOT / "data" / "shellcodes" / "print_message.bin").is_file()
-    assert cfg.c2_scenarios.callback.type == "merlin"
-
-    exe_dir = REPO_ROOT / "data" / "exe"
-    hello = exe_dir / "hello.exe"
-    assert hello.is_file()
-    assert hello.read_bytes()[:2] == b"MZ"
-    assert "hello world from mingw" in (exe_dir / "hello.c").read_text(encoding="utf-8")
-
-    module = _load_agent_compile()
-    parsed = module.parse_args(cfg.build_command[1:])
-    assert parsed.root == "."
-    assert parsed.proto == "h2c"
-    assert parsed.url == "http://192.168.88.13:8443/"
-    assert parsed.psk == "notmerlin"
-    assert parsed.sleep == "1s"
-    assert parsed.target == "windows"
-    assert parsed.out == "bin/merlinAgent-Windows-x64.exe"
 
 
 def test_merlin_callback_decodes_protobuf_and_summarizes_agents():

@@ -2,8 +2,6 @@
   "project_id": "havoc",
 
   "source_path": "/home/dobin/repos/Havoc",
-  "repo_path": "/home/dobin/repos/Mutagen-ICE/.mutagen/havoc/repo",
-  "work_dir": "/home/dobin/repos/Mutagen-ICE/.mutagen/havoc",
 
   "build_command": [
     "/home/dobin/repos/Mutagen-ICE/plugin/havoc/agent_compile.py",

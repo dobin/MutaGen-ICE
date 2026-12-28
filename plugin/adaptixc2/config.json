@@ -2,8 +2,6 @@
   "project_id": "adaptixc2_mde",
 
   "source_path": "/home/dobin/repos/AdaptixC2",
-  "repo_path": "/home/dobin/repos/Mutagen-ICE/.mutagen/repo",
-  "work_dir": "/home/dobin/repos/Mutagen-ICE/.mutagen",
 
   "build_command": [
     "/home/dobin/repos/Mutagen-ICE/plugin/adaptixc2/agent_compile.py", "--root", ".", "rebuild",

@@ -2,8 +2,6 @@
   "project_id": "metasploit_staged",
 
   "source_path": "/home/dobin/repos/metasploit-framework",
-  "repo_path": "/home/dobin/repos/Mutagen-ICE/.mutagen/metasploit_staged/repo",
-  "work_dir": "/home/dobin/repos/Mutagen-ICE/.mutagen/metasploit_staged",
 
   "build_command": [
     "/home/dobin/repos/Mutagen-ICE/plugin/metasploit/agent_compile.py",

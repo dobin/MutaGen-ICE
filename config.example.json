@@ -1,6 +1,6 @@
 {
   "project_id": "example",
-  "repo_path": "../target-repo",
+  "source_path": "../target-repo",
   "exe_path": "build/app",
   "oracle_runtime_s": 10,
   "build_command": ["make", "-j8"],
@@ -42,7 +42,6 @@
     ]
   },
 
-  "work_dir": ".mutagen",
   "base_ref": "HEAD",
   "max_iterations": 16,
   "analyst_agent": "analyst",

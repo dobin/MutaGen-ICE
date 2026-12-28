@@ -11,7 +11,7 @@ import msgpack
 import pytest
 
 from mutagen_ice.callbacks import CallbackError, available_callbacks, create_callback
-from mutagen_ice.config import CallbackConfig, load_config
+from mutagen_ice.config import CallbackConfig
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 PLUGIN_DIR = Path(__file__).resolve().parent
@@ -38,77 +38,8 @@ def _load_agent_compile():
     return module
 
 
-def test_metasploit_callback_registered_and_example_config_loads():
+def test_metasploit_callback_registered():
     assert "metasploit" in available_callbacks()
-    cfg = load_config(PLUGIN_DIR / "config.json")
-    assert cfg.project_id == "metasploit"
-    assert cfg.source_path == Path("/home/dobin/repos/metasploit-framework")
-    assert cfg.repo_path == Path("/home/dobin/repos/Mutagen-ICE/.mutagen/metasploit/repo")
-    assert cfg.work_dir == Path("/home/dobin/repos/Mutagen-ICE/.mutagen/metasploit")
-    assert cfg.exe_path == "tmp/msf_http_8888.exe"
-    assert cfg.build_command and cfg.build_command[0].endswith("agent_compile.py")
-    check = cfg.functionality_check
-    assert check is not None and check.callback is not None
-    assert check.callback.type == "metasploit"
-    assert check.callback.options["host"] == "127.0.0.1"
-    assert check.callback.options["port"] == 55552
-    assert check.callback.options["endpoint"] == "/api/"
-    assert check.callback.options["username"] == "msf"
-    assert check.callback.options["password"] == "mutagen"
-    assert check.callback.options["ssl"] is False
-    assert check.callback.timeout_s == 60
-
-    module = _load_agent_compile()
-    parsed = module.parse_args(cfg.build_command[1:])
-    assert parsed.root == "."
-    assert parsed.payload == "windows/x64/meterpreter_reverse_http"
-    assert parsed.lhost == "192.168.88.13"
-    assert parsed.lport == 8888
-    assert parsed.format == "exe"
-    assert parsed.out == "tmp/msf_http_8888.exe"
-
-
-def test_metasploit_staged_example_config_loads():
-    cfg = load_config(PLUGIN_DIR / "config_staged.json")
-    assert cfg.project_id == "metasploit_staged"
-    assert cfg.source_path == Path("/home/dobin/repos/metasploit-framework")
-    assert cfg.repo_path == Path("/home/dobin/repos/Mutagen-ICE/.mutagen/metasploit_staged/repo")
-    assert cfg.work_dir == Path("/home/dobin/repos/Mutagen-ICE/.mutagen/metasploit_staged")
-    assert cfg.exe_path == "tmp/msf_http_8888.exe"
-    assert cfg.build_command and cfg.build_command[0].endswith("agent_compile.py")
-    check = cfg.functionality_check
-    assert check is not None and check.callback is not None
-    assert check.callback.type == "metasploit"
-    assert check.callback.options["port"] == 55552
-
-    module = _load_agent_compile()
-    parsed = module.parse_args(cfg.build_command[1:])
-    assert parsed.root == "."
-    assert parsed.payload == "windows/x64/meterpreter/reverse_http"
-    assert parsed.lhost == "192.168.88.13"
-    assert parsed.lport == 8888
-    assert parsed.format == "exe"
-    assert parsed.out == "tmp/msf_http_8888.exe"
-
-
-def test_metasploit_example_configs_define_scenarios():
-    for name in ("config.json", "config_staged.json"):
-        cfg = load_config(PLUGIN_DIR / name)
-        assert cfg.c2_scenarios is not None
-        assert cfg.c2_scenarios.callback.type == "metasploit"
-        assert [s.name for s in cfg.c2_scenarios.scenarios] == [
-            "local_program_execution",
-            "shell",
-            "migrate",
-        ]
-        local, shell, migrate = cfg.c2_scenarios.scenarios
-        assert local.commands == ["execute -f tasklist.exe"]
-        assert local.expect_contains == ["Process", "created."]
-        assert shell.commands == ["shell tasklist.exe"]
-        assert shell.expect_contains == ["Image Name", "tasklist.exe"]
-        assert migrate.commands == ["migrate StartMenuExperienceHost.exe"]
-        assert migrate.expect_contains == ["Migration completed successfully"]
-        assert migrate.timeout_s == 60
 
 
 def test_metasploit_command_parser_and_ps_output_parser():

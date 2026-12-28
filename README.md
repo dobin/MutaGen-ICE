@@ -107,7 +107,7 @@ Initialize the project with the `plugin/c2/config.json`. This will also show if 
 python -m mutagen_ice.cli init plugin/c2/config.json
 ```
 
-This copies your sources into a working copy under `<work_dir>/repo`, initializes git if needed, and builds the persistent worktree to verify that the executable and tests are produced (and to warm the build cache). 
+This copies your sources into a per-project working copy under `projects/<project_id>/repo`, initializes git if needed, and builds the persistent worktree to verify that the executable and tests are produced (and to warm the build cache). All project state (working copy, git commits/refs, experiment DB, artifacts and worktrees) stays together in `projects/<project_id>/`. Changing `project_id` in a plugin config starts a separate project directory and keeps the previous project's results intact.
 
 Once initialization succeeds, start the optimization loop:
 

@@ -88,7 +88,7 @@ persistent listeners from `~/.sliver/sliver.db` are restored, starts multiplayer
 and creates the operator config if missing, and creates the HTTP listener from
 `build_command` (default `192.168.88.13:8080`, domain `dev2.lan`) via
 `sliver-client` when it is not already running. Use `--status` / `--stop` to
-manage the process; logs are written to `<work_dir>/c2/`.
+manage the process; logs are written to `projects/<project_id>/c2/`.
 
 ## Callback plugin
 
@@ -169,7 +169,7 @@ DetonatorAgent reports no EDR alerts during the full scenario runtime.
 
 `config.json` uses:
 - direct existing repo `/home/dobin/repos/sliver` (no 1.8 GB copy),
-- work tree `.mutagen/sliver/`,
+- work tree `projects/sliver/`,
 - listener address `192.168.88.13:8080?force-http=true`,
 - beacon: windows/amd64, 1s interval, 1s jitter, `dist/beacon.exe`,
 - callback detection over `/home/dobin/.sliver-client/configs/mutagen.cfg`.

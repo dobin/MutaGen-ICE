@@ -2,7 +2,6 @@
   "project_id": "sliver",
 
   "repo_path": "/home/dobin/repos/sliver",
-  "work_dir": "/home/dobin/repos/Mutagen-ICE/.mutagen/sliver",
 
   "agent_timeout_s": 3600,
 

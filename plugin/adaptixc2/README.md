@@ -47,7 +47,7 @@ listener exists with the callback address, encryption key and listener
 watermark from `build_command`. AdaptixC2 restores listeners from its SQLite
 database, so the script updates the listener row for the required watermark
 when needed. Use `--status` / `--stop` to manage the process; logs are written
-to `<work_dir>/c2/`.
+to `projects/<project_id>/c2/`.
 
 ## Scenarios
 

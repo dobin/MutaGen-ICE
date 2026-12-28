@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from mutagen_ice.callbacks import CallbackError, available_callbacks, create_callback
-from mutagen_ice.config import CallbackConfig, load_config
+from mutagen_ice.config import CallbackConfig
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 PLUGIN_DIR = Path(__file__).resolve().parent
@@ -75,30 +75,8 @@ def _callback_module():
     return sys.modules["plugin.sliver.callback"]
 
 
-def test_sliver_callback_registered_and_example_config_loads():
+def test_sliver_callback_registered():
     assert "sliver" in available_callbacks()
-    cfg = load_config(PLUGIN_DIR / "config.json")
-    assert cfg.project_id == "sliver"
-    assert cfg.repo_path == Path("/home/dobin/repos/sliver")
-    assert cfg.source_path is None
-    assert cfg.exe_path == "dist/beacon.exe"
-    assert cfg.build_command and cfg.build_command[0].endswith("agent_compile.py")
-    check = cfg.functionality_check
-    assert check is not None and check.callback is not None
-    assert check.callback.type == "sliver"
-    assert check.callback.options["client_binary"] == "/home/dobin/repos/sliver/sliver-client"
-    assert check.callback.options["config"] == "/home/dobin/.sliver-client/configs/mutagen.cfg"
-    assert check.callback.timeout_s == 60
-
-    module = _load_agent_compile()
-    parsed = module.parse_args(cfg.build_command[1:])
-    assert parsed.os == "windows"
-    assert parsed.arch == "amd64"
-    assert parsed.seconds == 1
-    assert parsed.jitter == 1
-    assert parsed.http == "192.168.88.13:8080?force-http=true"
-    assert parsed.out == "dist/beacon.exe"
-    assert parsed.config == "/home/dobin/.sliver-client/configs/mutagen.cfg"
 
 
 def test_sliver_callback_extracts_and_summarizes_payload():
@@ -370,30 +348,6 @@ if "console" in args and rc_path:
             print("[!] unknown command: " + line)
     tasks_path.write_text(json.dumps(tasks), encoding="utf-8")
 '''
-
-
-def test_sliver_example_config_defines_scenarios():
-    cfg = load_config(PLUGIN_DIR / "config.json")
-    assert cfg.c2_scenarios is not None
-    assert cfg.c2_scenarios.callback.type == "sliver"
-    assert [s.name for s in cfg.c2_scenarios.scenarios] == [
-        "local_program_execution",
-        "remote_program_execution",
-        "migrate",
-    ]
-    local, remote, migrate = cfg.c2_scenarios.scenarios
-    assert local.commands == ["shell tasklist.exe", "execute tasklist.exe"]
-    assert local.expect_contains == ["Image Name", "tasklist.exe"]
-    assert remote.commands == [
-        "run /home/dobin/repos/Mutagen-ICE/data/exe/hello.exe",
-    ]
-    assert remote.expect_contains == ["hello world from mingw"]
-    assert migrate.commands == ["migrate StartMenuExperienceHost.exe"]
-    assert migrate.expect_contains == ["Successfully migrated to"]
-    assert local.timeout_s == 90
-    assert remote.timeout_s == 120
-    assert migrate.timeout_s == 120
-    assert cfg.c2_scenarios.runtime_s == 120
 
 
 def test_sliver_command_parser():

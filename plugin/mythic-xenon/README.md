@@ -154,7 +154,7 @@ successfully with empty agent output), so no output substring is asserted.
 
 `config.json` uses:
 - source: `/home/dobin/repos/mythic/InstalledServices/xenon/xenon/agent_code`
-- work tree (isolated from other projects): `.mutagen/mythic-xenon/`
+- work tree (isolated from other projects): `projects/mythic_xenon_verify/`
 - build: `plugin/mythic-xenon/agent_compile.py` with `--source .` and `--commands shell,spawnto,inject_shellcode` (Xenon only compiles selected commands; `inject_shellcode` pulls in its `inline_execute` dependency automatically)
 - output: `dist/xenon_httpx.exe`
 - callback detection: `type: "mythic-xenon"`, `payload_type: "xenon"`

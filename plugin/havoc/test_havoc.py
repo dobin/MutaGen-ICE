@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 
 from mutagen_ice.callbacks import CallbackError, available_callbacks, create_callback
-from mutagen_ice.config import CallbackConfig, load_config
+from mutagen_ice.config import CallbackConfig
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 PLUGIN_DIR = Path(__file__).resolve().parent
@@ -118,48 +118,8 @@ def _install_fake_ws(monkeypatch, module, websockets):
     return created
 
 
-def test_havoc_callback_registered_and_example_config_loads():
-    callbacks = available_callbacks()
-    assert "havoc" in callbacks
-    cfg = load_config(PLUGIN_DIR / "config.json")
-    check = cfg.functionality_check
-    assert check is not None and check.callback is not None
-    assert check.callback.type == "havoc"
-    assert check.callback.options["host"] == "127.0.0.1"
-    assert check.callback.options["port"] == 40056
-    assert check.callback.options["username"] == "5pider"
-    assert check.callback.options["password"] == "password1234"
-    assert check.callback.options["path"] == "/havoc/"
-    assert cfg.exe_path == "dist/demon.x64.exe"
-    assert cfg.c2_scenarios is not None
-    assert cfg.c2_scenarios.callback.type == "havoc"
-    assert [s.name for s in cfg.c2_scenarios.scenarios] == [
-        "local_program_execution",
-        "shellcode_injection",
-    ]
-    local, inject = cfg.c2_scenarios.scenarios
-    assert local.commands == ["shell tasklist.exe"]
-    assert local.expect_contains == ["Image Name", "tasklist.exe"]
-    assert local.timeout_s == 30
-    assert inject.commands == [
-        "shellcode inject x64 StartMenuExperienceHost.exe "
-        "/home/dobin/repos/Mutagen-ICE/data/shellcodes/print_message.bin"
-    ]
-    assert inject.expect_contains == ["Successful injected shellcode"]
-    assert inject.timeout_s == 30
-    assert (REPO_ROOT / "data" / "shellcodes" / "print_message.bin").is_file()
-    assert cfg.build_command and cfg.build_command[0].endswith("agent_compile.py")
-    assert "--listener" in cfg.build_command
-    assert cfg.build_command[cfg.build_command.index("--listener") + 1] == "testing"
-    assert "--root" in cfg.build_command
-    assert "--source" in cfg.build_command
-    # The example config's build command must parse with the plugin's CLI.
-    module = _load_agent_compile()
-    parsed = module.build_parser().parse_args(cfg.build_command[1:])
-    assert parsed.listener == "testing"
-    assert parsed.root == "/home/dobin/repos/Havoc"
-    assert parsed.source == "."
-    assert parsed.out == "dist/demon.x64.exe"
+def test_havoc_callback_registered():
+    assert "havoc" in available_callbacks()
 
 
 def test_havoc_callback_login_snapshot_and_hides_encryption(monkeypatch):

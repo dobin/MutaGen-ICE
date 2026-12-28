@@ -94,7 +94,7 @@ callback credentials and ensures the HTTP listener from `build_command`
 over the WebSocket API if needed. Havoc restores listeners from
 `data/teamserver.db`, so an existing matching listener is reused. Use
 `--status` / `--stop` to manage the process; logs are written to
-`<work_dir>/c2/`.
+`projects/<project_id>/c2/`.
 
 ## Callback plugin
 
@@ -163,7 +163,7 @@ execution fail the scenario.
 
 `config.json` uses:
 - source: `/home/dobin/repos/Havoc`
-- work tree (isolated from other projects): `.mutagen/havoc/`
+- work tree (isolated from other projects): `projects/havoc/`
 - build: `plugin/havoc/agent_compile.py` with `--source .` and `--listener testing`
 - output: `dist/demon.x64.exe`
 - callback detection: `type: "havoc"`, operator `5pider` on `127.0.0.1:40056`

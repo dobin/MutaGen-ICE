@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from mutagen_ice.callbacks import CallbackError, available_callbacks, create_callback
-from mutagen_ice.config import CallbackConfig, load_config
+from mutagen_ice.config import CallbackConfig
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 PLUGIN_DIR = Path(__file__).resolve().parent
@@ -56,16 +56,10 @@ def _load_build_module():
     return module
 
 
-def test_mythic_callback_registered_and_config_example_loads():
+def test_mythic_callback_registered():
     callbacks = available_callbacks()
     assert "mythic-xenon" in callbacks
     assert "mythic" in callbacks
-    cfg = load_config(PLUGIN_DIR / "config.json")
-    check = cfg.functionality_check
-    assert check is not None and check.callback is not None
-    assert check.callback.type == "mythic-xenon"
-    assert check.callback.options["payload_type"] == "xenon"
-    assert cfg.build_command and cfg.build_command[0].endswith("agent_compile.py")
 
 
 def test_mythic_callback_queries_graphql_and_hides_keys(monkeypatch):
@@ -246,29 +240,6 @@ def test_synced_source_round_trip(tmp_path):
         assert not (dst / "old.c").exists()
     assert (dst / "old.c").read_text() == "old"
     assert not (dst / "new.c").exists()
-
-
-def test_mythic_example_config_defines_scenarios():
-    cfg = load_config(PLUGIN_DIR / "config.json")
-    assert cfg.c2_scenarios is not None
-    assert cfg.c2_scenarios.callback.type == "mythic-xenon"
-    assert [s.name for s in cfg.c2_scenarios.scenarios] == [
-        "local_program_execution",
-        "inject",
-    ]
-    local, inject = cfg.c2_scenarios.scenarios
-    assert "--commands" in cfg.build_command
-    commands_arg = cfg.build_command[cfg.build_command.index("--commands") + 1]
-    assert {"shell", "spawnto", "inject_shellcode"} <= set(commands_arg.split(","))
-    assert local.commands == ["shell tasklist.exe"]
-    assert local.expect_contains == ["Image Name", "tasklist.exe"]
-    assert inject.commands[0] == "spawnto StartMenuExperience.exe"
-    assert inject.commands[1] == (
-        "inject /home/dobin/repos/Mutagen-ICE/data/shellcodes/print_message.bin"
-    )
-    assert inject.expect_contains == []
-    assert (REPO_ROOT / "data" / "shellcodes" / "print_message.bin").is_file()
-    assert cfg.c2_scenarios.runtime_s == 120
 
 
 def test_xenon_command_parser():

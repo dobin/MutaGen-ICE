@@ -85,7 +85,7 @@ def main(argv: list[str] | None = None) -> int:
         if not args.yes and input(prompt).lower() != "y":
             print("aborted")
             return 1
-        for r in reset_project(cfg, GitManager(cfg.repo_path, cfg.worktrees_dir)):
+        for r in reset_project(cfg, GitManager(cfg.repo_path, cfg.worktrees_dir, cfg.project_id)):
             print(f"removed {r}")
         print(f"reset OK: kept imported repo {cfg.repo_path} and project '{cfg.project_id}'")
         return 0
@@ -98,7 +98,7 @@ def main(argv: list[str] | None = None) -> int:
         if not args.yes and input(prompt).lower() != "y":
             print("aborted")
             return 1
-        for r in reset_scenarios(cfg, GitManager(cfg.repo_path, cfg.worktrees_dir)):
+        for r in reset_scenarios(cfg, GitManager(cfg.repo_path, cfg.worktrees_dir, cfg.project_id)):
             print(f"removed {r}")
         print(f"scenario reset OK: kept experiments and run snapshots for project '{cfg.project_id}'")
         return 0
@@ -106,8 +106,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "init":
         def progress(msg: str) -> None:
             print(f"[init] {msg}", flush=True)
-
-        checks = init_and_test(cfg, GitManager(cfg.repo_path, cfg.worktrees_dir), run_step, progress)
+        checks = init_and_test(
+            cfg, GitManager(cfg.repo_path, cfg.worktrees_dir, cfg.project_id), run_step, progress
+        )
         for c in checks:
             print(f"[{'OK' if c.ok else 'FAIL'}] {c.name}: {c.detail}")
         ok = all(c.ok for c in checks)
@@ -125,7 +126,7 @@ def main(argv: list[str] | None = None) -> int:
 
         try:
             summary = run_scenarios(
-                cfg, db, GitManager(cfg.repo_path, cfg.worktrees_dir),
+                cfg, db, GitManager(cfg.repo_path, cfg.worktrees_dir, cfg.project_id),
                 selected_scenarios=args.selected_scenarios,
             )
         except ScenarioError as e:
@@ -199,7 +200,7 @@ def main(argv: list[str] | None = None) -> int:
         print(dest)
         return 0
 
-    git = GitManager(cfg.repo_path, cfg.worktrees_dir)
+    git = GitManager(cfg.repo_path, cfg.worktrees_dir, cfg.project_id)
     threat_intel = (
         ThreatIntel(cfg.threat_intel_url, cfg.threat_intel_timeout_s, cfg.threat_intel_cache_path)
         if cfg.threat_intel

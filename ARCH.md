@@ -152,13 +152,17 @@ the best commit is unchanged and the loop tries a new hypothesis from the same b
 ## Where state lives
 
 ```
-<work_dir>/
+projects/<project_id>/          (default work_dir; central per-project state)
+  config.json           registered config
   repo/                 working copy (from source_path)
-  experimentbuild/      persistent worktree, reused across experiments
+  experiments.db        SQLite history
   artifacts/            oracle raw output, hypotheses, patches, agent logs
-  worktrees/            temporary checkouts (base-*, cand-*)
+  worktrees/            persistent build + temporary scenario checkouts
   threat_intel_cache.json
+  c2/                   C2 plugin runtime files
 ```
+
+Projects are isolated by `project_id`: changing `project_id` in a plugin config gives a new `projects/<project_id>/` directory with its own repo, DB and history, leaving earlier project state untouched. Candidate refs are namespaced as `refs/mutagen/<project_id>/experiment-NNNN`.
 
 ## Configuration
 
@@ -166,6 +170,8 @@ the best commit is unchanged and the loop tries a new hypothesis from the same b
 
 - `source_path` / `repo_path` — original project and working copy. Omit
   `source_path` to work directly on an existing git repo at `repo_path` (no copy).
+  If `work_dir`/`repo_path` are omitted, they default to
+  `projects/<project_id>/` and `<work_dir>/repo`.
 - `build_command`, `test_command`, `exe_path` — how to build and verify.
 - `oracle_command` — the detonation harness (the source of truth). Optional: if
   omitted, the backend selected by `MUTAGEN_ORACLE_BACKEND` builds it from

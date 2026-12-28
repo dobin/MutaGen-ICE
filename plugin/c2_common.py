@@ -271,7 +271,14 @@ def json_request(
 
 def runtime_dir_for(config: dict[str, Any], plugin_name: str) -> Path:
     work_dir = config.get("work_dir")
-    base = Path(str(work_dir)).expanduser() if work_dir else Path.home() / ".cache" / "mutagen-ice"
+    if work_dir:
+        base = Path(str(work_dir)).expanduser()
+    else:
+        project_id = config.get("project_id")
+        if project_id:
+            base = REPO_ROOT / "projects" / str(project_id)
+        else:
+            base = Path.home() / ".cache" / "mutagen-ice"
     path = base / "c2"
     path.mkdir(parents=True, exist_ok=True)
     return path

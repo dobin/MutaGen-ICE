@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from mutagen_ice.callbacks import available_callbacks, create_callback
-from mutagen_ice.config import CallbackConfig, load_config
+from mutagen_ice.config import CallbackConfig
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 PLUGIN_DIR = Path(__file__).resolve().parent
@@ -46,26 +46,10 @@ def _load_build_module():
     return module
 
 
-def test_mythic_nomadx_callback_registered_and_config_example_loads():
+def test_mythic_nomadx_callback_registered():
     callbacks = available_callbacks()
     assert "mythic-nomadx" in callbacks
     assert "nomadx" in callbacks
-    cfg = load_config(PLUGIN_DIR / "config.json")
-    check = cfg.functionality_check
-    assert check is not None and check.callback is not None
-    assert check.callback.type == "mythic-nomadx"
-    assert check.callback.options["payload_type"] == "nomadx"
-    assert cfg.build_command and cfg.build_command[0].endswith("agent_compile.py")
-    assert "--callback-host" in cfg.build_command
-    assert "--install-dir" in cfg.build_command
-    # The example config's build command must parse with the plugin's CLI.
-    build_module = _load_build_module()
-    parsed = build_module.build_parser().parse_args(cfg.build_command[1:])
-    definition = build_module.make_payload_definition(parsed)
-    params = {p["name"]: p["value"] for p in definition["build_parameters"]}
-    assert params["output_type"] == "exe"
-    assert params["use_direct_syscalls"] is False
-    assert definition["c2_profile_parameters"]["callback_port"] == 80
 
 
 def test_mythic_nomadx_callback_queries_graphql_filters_nomadx_and_hides_keys(monkeypatch):

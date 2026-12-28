@@ -106,7 +106,7 @@ Merlin does not persist listeners across restarts, so the script starts
 `~/repos/merlin/merlinServer-Linux-x64` in the background and uses its gRPC
 API to create/start the H2C listener from `build_command` (default
 `0.0.0.0:8443`, PSK `notmerlin`). Use `--status` / `--stop` to manage the
-process; logs are written to `<work_dir>/c2/`.
+process; logs are written to `projects/<project_id>/c2/`.
 
 ## Callback plugin
 
@@ -149,8 +149,8 @@ PY
 ## Example config
 
 `config.json` uses:
-- source: `/home/dobin/repos/merlin-agent` (copied to `.mutagen/merlin/repo`),
-- work tree: `.mutagen/merlin/`,
+- source: `/home/dobin/repos/merlin-agent` (copied to `projects/merlin/repo`),
+- work tree: `projects/merlin/`,
 - build: `plugin/merlin/agent_compile.py --root . --proto h2c --url http://192.168.88.13:8443/ --psk notmerlin --sleep 1s --out bin/merlinAgent-Windows-x64.exe`,
 - output: `bin/merlinAgent-Windows-x64.exe` (ignored by merlin-agent's `bin` rule),
 - callback detection: `type: "merlin"` on `127.0.0.1:50051` with password `merlin`.

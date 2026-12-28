@@ -15,6 +15,7 @@
     "--out", "tmp/msf_http_8888.exe"
   ],
   "exe_path": "tmp/msf_http_8888.exe",
+  "oracle_runtime_s": 10,
 
   "functionality_check": {
     "enabled": true,

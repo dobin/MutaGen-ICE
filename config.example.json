@@ -2,6 +2,7 @@
   "project_id": "example",
   "repo_path": "../target-repo",
   "exe_path": "build/app",
+  "oracle_runtime_s": 10,
   "build_command": ["make", "-j8"],
   "test_command": ["make", "test"],
 

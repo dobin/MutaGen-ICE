@@ -23,11 +23,9 @@ from typing import Callable
 
 from .callbacks import CallbackError, CallbackIntegration, create_callback
 from .config import (
-    DEFAULT_SCENARIO_RUNTIME_S,
     Config,
     C2Scenario,
     C2ScenariosConfig,
-    derive_detonation_timeout_s,
     snapshot_config,
 )
 from .db import Database
@@ -42,6 +40,13 @@ from .report import detection_summary
 from .util import format_command
 
 log = logging.getLogger("mutagen_ice")
+
+# The detonation harness (and, for API backends, its server-side absorber)
+# owns the real duration. This is only a last-resort guard against a hung
+# local process; it must not be tied to runtime_s because cloud absorbers can
+# take many minutes after the execution window has finished.
+DETONATION_HANG_GUARD_S = 3600
+DEFAULT_CALLBACK_TIMEOUT_S = 30.0
 
 
 class ScenarioError(RuntimeError):
@@ -142,18 +147,13 @@ class ScenarioRunner:
                 raise ScenarioError(f"invalid callback config: {e}") from e
         if self.client is None:
             raise ScenarioError("c2_scenarios requires a callback plugin")
-        self.detonation_timeout_s = (
-            int(cfg.timeout_s)
-            if cfg.timeout_s is not None
-            else derive_detonation_timeout_s(
-                cfg.runtime_s, default_runtime_s=DEFAULT_SCENARIO_RUNTIME_S
+        self.detonation_timeout_s = DETONATION_HANG_GUARD_S
+        if cfg.callback is not None:
+            self.callback_timeout_s = float(cfg.callback.timeout_s)
+        else:
+            self.callback_timeout_s = float(
+                getattr(self.client, "timeout_s", DEFAULT_CALLBACK_TIMEOUT_S)
             )
-        )
-        self.callback_timeout_s = (
-            float(cfg.callback_timeout_s)
-            if cfg.callback_timeout_s is not None
-            else None
-        )
 
     def _callback_label(self) -> str:
         return str(getattr(self.client, "label", "C2 callback"))
@@ -289,9 +289,9 @@ class ScenarioRunner:
         results: list[ScenarioResult] = []
         launch_started = time.monotonic()
         deadline = launch_started + self.detonation_timeout_s
-        callback_deadline = deadline
-        if self.callback_timeout_s is not None:
-            callback_deadline = min(deadline, launch_started + self.callback_timeout_s)
+        callback_deadline = min(
+            deadline, launch_started + self.callback_timeout_s
+        )
         with log_path.open("w", encoding="utf-8") as log_file:
             try:
                 proc = subprocess.Popen(
@@ -331,14 +331,9 @@ class ScenarioRunner:
                     self._finalize_artifact(log_path, raw)
                     detail = self._detonation_detail(raw)
                     suffix = f"\n{detail}" if detail else ""
-                    callback_limit = (
-                        self.callback_timeout_s
-                        if self.callback_timeout_s is not None
-                        else float(self.detonation_timeout_s)
-                    )
                     raise ScenarioError(
                         "program did not produce a new "
-                        f"{self._callback_label()} within {callback_limit:g}s "
+                        f"{self._callback_label()} within {self.callback_timeout_s:g}s "
                         f"(artifact: {raw}){suffix}"
                     )
                 callback_id = str(callback_info.get("id", ""))
@@ -542,7 +537,10 @@ def _effective_config(cfg: Config, snapshot: dict) -> Config:
     if not isinstance(meta, dict):
         return cfg
     updates = {}
-    for key in ("base_ref", "build_command", "test_command", "oracle_command", "exe_path", "msvc"):
+    for key in (
+        "base_ref", "build_command", "test_command", "oracle_command",
+        "oracle_runtime_s", "exe_path", "msvc",
+    ):
         if key in meta and meta[key] is not None:
             updates[key] = meta[key]
     return replace(cfg, **updates) if updates else cfg

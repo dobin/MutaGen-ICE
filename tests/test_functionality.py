@@ -351,7 +351,7 @@ def test_functionality_timeout_reports_command_and_workdir(tmp_path, monkeypatch
     workdir.mkdir()
     cfg = FunctionalityCheckConfig(
         command=[sys.executable, "-c", _exec_ok_script()],
-        timeout_s=5,
+        runtime_s=5,
         require_callback=False,
     )
     verifier = FunctionalityVerifier(cfg, [], tmp_path / "artifacts")
@@ -360,7 +360,7 @@ def test_functionality_timeout_reports_command_and_workdir(tmp_path, monkeypatch
         raise subprocess.TimeoutExpired(cmd, kwargs["timeout"])
 
     monkeypatch.setattr(fn.subprocess, "run", fake_run)
-    with pytest.raises(FunctionalityError, match="timed out after 5s"):
+    with pytest.raises(FunctionalityError, match="timed out after 35s"):
         verifier.check("deadbeef", workdir, "verification")
 
 
@@ -451,6 +451,11 @@ def test_parse_functionality_check_config():
     assert execution_only.require_callback is False
     with pytest.raises(ValueError, match="no callback"):
         parse_functionality_check({"require_callback": True})
+    with pytest.raises(ValueError, match="timeout_s"):
+        parse_functionality_check({
+            "timeout_s": 120,
+            "require_callback": False,
+        })
 
 
 
@@ -463,16 +468,15 @@ def test_functionality_timeout_derived_from_runtime(tmp_path):
     verifier = FunctionalityVerifier(cfg, [], tmp_path / "artifacts")
     assert verifier.timeout_s == 40
 
-    override = FunctionalityVerifier(
+    default = FunctionalityVerifier(
         FunctionalityCheckConfig(
             command=[sys.executable, "-c", _exec_ok_script()],
-            timeout_s=7,
             require_callback=False,
         ),
         [],
         tmp_path / "artifacts",
     )
-    assert override.timeout_s == 7
+    assert default.timeout_s == 40
 
 def test_load_config_parses_functionality_check(tmp_path):
     cfg_file = tmp_path / "config.json"

@@ -15,6 +15,7 @@
     "--out", "bin/merlinAgent-Windows-x64.exe"
   ],
   "exe_path": "bin/merlinAgent-Windows-x64.exe",
+  "oracle_runtime_s": 10,
 
   "functionality_check": {
     "enabled": true,

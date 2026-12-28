@@ -1,5 +1,5 @@
 {
-  "project_id": "adaptixc2_verify",
+  "project_id": "adaptixc2_mde",
 
   "source_path": "/home/dobin/repos/AdaptixC2",
   "repo_path": "/home/dobin/repos/Mutagen-ICE/.mutagen/repo",
@@ -14,6 +14,7 @@
     "--out", "dist/extenders/beacon_agent/agent.exe"
   ],
   "exe_path": "dist/extenders/beacon_agent/agent.exe",
+  "oracle_runtime_s": 10,
 
   "functionality_check": {
     "enabled": true,
@@ -46,7 +47,7 @@
 
   "c2_scenarios": {
     "enabled": true,
-    "runtime_s": 60,
+    "runtime_s": 10,
     "scenarios": [
       {
         "name": "local_program_execution",
@@ -55,7 +56,7 @@
           "ps run -o tasklist.exe"
         ],
         "expect_contains": ["Image Name", "tasklist.exe"],
-        "timeout_s": 30
+        "timeout_s": 10
       }
     ]
   },

@@ -19,6 +19,7 @@
     "--out", "dist/beacon.exe"
   ],
   "exe_path": "dist/beacon.exe",
+  "oracle_runtime_s": 10,
 
   "functionality_check": {
     "enabled": true,

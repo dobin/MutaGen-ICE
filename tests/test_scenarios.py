@@ -108,13 +108,12 @@ def test_parse_c2_scenarios_and_validation():
             ]
         },
         fallback=check,
+        default_runtime_s=22,
     )
     assert cfg is not None and cfg.enabled
     assert cfg.droppath == r"C:\rededr\data"
-    assert cfg.runtime_s == 15
+    assert cfg.runtime_s == 22
     assert cfg.callback is check.callback
-    assert cfg.timeout_s is None
-    assert cfg.callback_timeout_s is None
     assert [t.name for t in cfg.scenarios] == ["start_program", "process_injection"]
     assert cfg.scenarios[0].commands == ["shell notepad.exe"]
     assert cfg.scenarios[1].commands == ["inject 42"]
@@ -126,7 +125,7 @@ def test_parse_c2_scenarios_and_validation():
         fallback=FunctionalityCheckConfig(callback=CallbackConfig(type="fake")),
     )
     assert bare is not None and bare.scenarios[0].commands == ["shell whoami"]
-    assert bare.runtime_s == 60
+    assert bare.runtime_s == 10
 
     assert parse_c2_scenarios({"enabled": False, "scenarios": []}) is None
     with pytest.raises(ValueError, match="non-empty list"):
@@ -150,10 +149,22 @@ def test_parse_c2_scenarios_and_validation():
             {"scenarios": [{"name": "a", "commands": ["x"], "bogus": 1}]},
             fallback=check,
         )
+    with pytest.raises(ValueError, match="unknown field.*timeout_s"):
+        parse_c2_scenarios(
+            {"timeout_s": 360, "scenarios": [{"name": "a", "commands": ["x"]}]},
+            fallback=check,
+        )
+    with pytest.raises(ValueError, match="unknown field.*callback_timeout_s"):
+        parse_c2_scenarios(
+            {"callback_timeout_s": 10, "scenarios": [{"name": "a", "commands": ["x"]}]},
+            fallback=check,
+        )
 
 
+def test_runner_enforces_total_detonation_deadline_from_launch(tmp_path, monkeypatch):
+    import mutagen_ice.scenarios as scenarios_module
 
-def test_runner_enforces_total_detonation_deadline_from_launch(tmp_path):
+    monkeypatch.setattr(scenarios_module, "DETONATION_HANG_GUARD_S", 1)
     workdir = tmp_path / "wt"
     workdir.mkdir()
     script = tmp_path / "slow_detonate.py"
@@ -166,7 +177,6 @@ def test_runner_enforces_total_detonation_deadline_from_launch(tmp_path):
     )
     cfg = C2ScenariosConfig(
         command=[sys.executable, str(script)],
-        timeout_s=1,
         callback=CallbackConfig(type="fake"),
     )
     client = _FakeClient([{"ok": True, "output": "Image Name PID\ntasklist.exe 1"}])
@@ -273,7 +283,6 @@ def test_runner_executes_agent_commands_and_checks_expectations(tmp_path):
     ])
     cfg = C2ScenariosConfig(
         command=[sys.executable, "-c", _detonate_script()],
-        timeout_s=10,
         callback=CallbackConfig(type="fake"),
     )
     scenarios = [
@@ -323,7 +332,6 @@ def test_coordinator_pins_snapshot_and_persists_independent_results(tmp_path, mo
         build_command=[sys.executable, "-c", "print('built')"],
         c2_scenarios=C2ScenariosConfig(
             command=[sys.executable, "-c", _detonate_script()],
-            timeout_s=10,
             callback=CallbackConfig(type="fake"),
             scenarios=[
                 C2Scenario(
@@ -414,7 +422,6 @@ def test_selected_scenarios_and_unknown_name(tmp_path, monkeypatch):
         build_command=[sys.executable, "-c", "pass"],
         c2_scenarios=C2ScenariosConfig(
             command=[sys.executable, "-c", _detonate_script()],
-            timeout_s=10,
             callback=CallbackConfig(type="fake"),
             scenarios=[
                 C2Scenario(name="a", commands=["shell a"], expect_contains=["x"]),
@@ -604,7 +611,6 @@ def test_coordinator_imports_legacy_best_commit_snapshot_once(tmp_path, monkeypa
         build_command=[sys.executable, "-c", "print('built')"],
         c2_scenarios=C2ScenariosConfig(
             command=[sys.executable, "-c", _detonate_script()],
-            timeout_s=10,
             callback=CallbackConfig(type="fake"),
             scenarios=[
                 C2Scenario(name="legacy", commands=["shell echo ok"], expect_contains=["ok"]),
@@ -666,8 +672,6 @@ def test_runner_reports_early_detonation_failure_instead_of_callback_timeout(tmp
     )
     cfg = C2ScenariosConfig(
         command=[sys.executable, str(script_path)],
-        timeout_s=5,
-        callback_timeout_s=30,
         callback=CallbackConfig(type="fake"),
     )
     runner = ScenarioRunner(
@@ -700,9 +704,7 @@ def test_runner_stops_detonation_gracefully_on_callback_timeout(tmp_path):
     )
     cfg = C2ScenariosConfig(
         command=[sys.executable, str(script_path)],
-        timeout_s=5,
-        callback_timeout_s=0.1,
-        callback=CallbackConfig(type="fake"),
+        callback=CallbackConfig(type="fake", timeout_s=0.1),
     )
     runner = ScenarioRunner(
         cfg, [], tmp_path / "artifacts", exe_path=None, client=_SilentClient()
@@ -724,7 +726,6 @@ def test_runner_checks_expectations_against_untruncated_output(tmp_path):
     client = _FakeClient([{"ok": True, "output": long_output}])
     cfg = C2ScenariosConfig(
         command=[sys.executable, "-c", _detonate_script()],
-        timeout_s=10,
         callback=CallbackConfig(type="fake"),
     )
     scenario = C2Scenario(
@@ -760,7 +761,6 @@ def test_runner_fails_scenario_when_edr_alerts_detected(tmp_path):
     client = _FakeClient([{"ok": True, "output": "Image Name  PID\ntasklist.exe 1"}])
     cfg = C2ScenariosConfig(
         command=[sys.executable, str(script)],
-        timeout_s=10,
         callback=CallbackConfig(type="fake"),
     )
     runner = ScenarioRunner(
@@ -794,7 +794,6 @@ def test_runner_records_undetected_success(tmp_path):
     client = _FakeClient([{"ok": True, "output": "Image Name  PID\ntasklist.exe 1"}])
     cfg = C2ScenariosConfig(
         command=[sys.executable, "-c", _detonate_script()],
-        timeout_s=10,
         callback=CallbackConfig(type="fake"),
     )
     runner = ScenarioRunner(
@@ -870,7 +869,6 @@ def test_runner_stops_and_reports_agent_command_failure(tmp_path):
     ])
     cfg = C2ScenariosConfig(
         command=[sys.executable, "-c", _detonate_script()],
-        timeout_s=10,
         callback=CallbackConfig(type="fake"),
     )
     runner = ScenarioRunner(
@@ -925,7 +923,6 @@ def test_runner_reports_detonation_errors(tmp_path, detonation, expected_error):
     client = _FakeClient([{"ok": True, "output": "ok"}])
     cfg = C2ScenariosConfig(
         command=[sys.executable, str(script)],
-        timeout_s=10,
         callback=CallbackConfig(type="fake"),
     )
     runner = ScenarioRunner(
@@ -953,7 +950,6 @@ def test_coordinator_reports_build_failure_as_error(tmp_path, monkeypatch):
         build_command=failing_build,
         c2_scenarios=C2ScenariosConfig(
             command=[sys.executable, "-c", _detonate_script()],
-            timeout_s=10,
             callback=CallbackConfig(type="fake"),
             scenarios=[C2Scenario(name="x", commands=["shell whoami"])],
         ),
@@ -994,7 +990,6 @@ def test_coordinator_records_callback_snapshot_failure_as_error(tmp_path, monkey
         build_command=[sys.executable, "-c", "pass"],
         c2_scenarios=C2ScenariosConfig(
             command=[sys.executable, "-c", _detonate_script()],
-            timeout_s=10,
             callback=CallbackConfig(type="fake"),
             scenarios=[C2Scenario(name="x", commands=["shell whoami"])],
         ),

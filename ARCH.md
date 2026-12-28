@@ -171,11 +171,14 @@ the best commit is unchanged and the loop tries a new hypothesis from the same b
   omitted, the backend selected by `MUTAGEN_ORACLE_BACKEND` builds it from
   `.env` (`detonate`: `DETONATE_PY` / `DETONATOR_SERVER`; `detonatecmd`:
   `DETONATE_CMD` / `DETONATOR_URL` / `DETONATOR_PROFILE`).
+- `oracle_runtime_s` — default execution runtime for oracle runs (default `10`);
+  also the default for `functionality_check.runtime_s` and
+  `c2_scenarios.runtime_s` when they do not override it.
 - Shared `.env` — lab-wide values (`CALLBACK_IP`, `WHITELISTED_DROPPATH`, ...) expanded in
   configs via `${VAR}` / `${VAR:-default}`; plugin-specific settings stay in
   each plugin's config.
 - `functionality_check` — optional post-build execution + callback gate
-  (`enabled`, `command`, `droppath`, `timeout_s`, `require_callback`, `callback: {type, ...}`).
+  (`enabled`, `command`, `droppath`, `runtime_s`, `require_callback`, `callback: {type, ...}`).
 - `c2_scenarios` — optional post-`run` C2 scenarios against the
   last completed run's best commit (`scenarios: [{name, commands, command, ...}]`).
 - `max_iterations`, `base_ref`, agent names, `threat_intel`, timeouts.

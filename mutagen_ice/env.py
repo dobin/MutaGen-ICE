@@ -148,14 +148,18 @@ class DetonateAgentBackend:
     server: str
     name: str = field(default="detonate", init=False)
 
-    def oracle_command(self) -> list[str]:
-        return [
-            self.python,
-            self.script,
-            "--file", "{exe}",
-            "--server", self.server,
-            "--json",
-        ]
+    def oracle_command(self, runtime_s: int | None = None) -> list[str]:
+        return _with_run_options(
+            [
+                self.python,
+                self.script,
+                "--file", "{exe}",
+                "--server", self.server,
+                "--json",
+            ],
+            None,
+            runtime_s,
+        )
 
     def functionality_command(
         self, droppath: str | None = None, runtime_s: int | None = None
@@ -191,9 +195,11 @@ class DetonatorApiBackend:
         cmd.extend(["--json", "{exe}"])
         return cmd
 
-    def oracle_command(self) -> list[str]:
+    def oracle_command(self, runtime_s: int | None = None) -> list[str]:
         # Oracle runs need the cloud-EDR absorber result (e.g. MDE).
-        return self._command(wait_absorber=True)
+        return _with_run_options(
+            self._command(wait_absorber=True), None, runtime_s
+        )
 
     def functionality_command(
         self, droppath: str | None = None, runtime_s: int | None = None
@@ -272,9 +278,11 @@ def oracle_backend(env: dict[str, str]) -> OracleBackend:
     )
 
 
-def default_oracle_command(env: dict[str, str]) -> list[str]:
+def default_oracle_command(
+    env: dict[str, str], runtime_s: int | None = None
+) -> list[str]:
     """Build the shared oracle command from ``.env``.
 
     A plugin config can still set its own ``oracle_command`` to override this.
     """
-    return oracle_backend(env).oracle_command()
+    return oracle_backend(env).oracle_command(runtime_s=runtime_s)

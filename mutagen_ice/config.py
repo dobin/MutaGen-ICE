@@ -6,20 +6,21 @@ from pathlib import Path
 
 from .env import default_oracle_command, expand_env, load_env, oracle_backend
 
-# detonate.py handles the actual execution duration via --runtime. Python-side
-# timeouts are only hang guards: allow a fixed startup/upload margin on top of
-# runtime_s instead of a large arbitrary wait.
-DETONATION_STARTUP_MARGIN_S = 30
+# Functionality checks strip cloud-absorber waiting, so their harness is
+# bounded by runtime_s plus a fixed startup/upload margin. Scenario runs wait
+# for the absorber, whose duration is configured server-side, so they use a
+# separate fixed hang guard instead of deriving a deadline from runtime_s.
+FUNCTIONALITY_STARTUP_MARGIN_S = 30
+DEFAULT_ORACLE_RUNTIME_S = 10
 DEFAULT_FUNCTIONALITY_RUNTIME_S = 10
-DEFAULT_SCENARIO_RUNTIME_S = 60
 
 
-def derive_detonation_timeout_s(
+def derive_functionality_timeout_s(
     runtime_s: int | None,
     default_runtime_s: int = DEFAULT_FUNCTIONALITY_RUNTIME_S,
 ) -> int:
     runtime = default_runtime_s if runtime_s is None else int(runtime_s)
-    return max(30, runtime + DETONATION_STARTUP_MARGIN_S)
+    return max(30, runtime + FUNCTIONALITY_STARTUP_MARGIN_S)
 
 
 @dataclass
@@ -45,7 +46,6 @@ class FunctionalityCheckConfig:
     command: list[str] | None = None  # None: derive from oracle_command + droppath/runtime_s
     droppath: str | None = None  # e.g. C:\rededr\data (whitelisted drop directory)
     runtime_s: int | None = None  # override detonate.py --runtime
-    timeout_s: int | None = None  # optional hang-guard override; default: runtime_s + 30s
     require_callback: bool | None = None  # default: true when callback is configured
     callback: CallbackConfig | None = None
 
@@ -76,8 +76,6 @@ class C2ScenariosConfig:
     command: list[str] | None = None  # detonation command; None derives from oracle_command
     droppath: str | None = None
     runtime_s: int | None = None
-    timeout_s: int | None = None  # optional total process deadline; default: runtime_s + 30s
-    callback_timeout_s: float | None = None  # optional early cap for waiting for callback
     callback: CallbackConfig | None = None
 
 
@@ -87,6 +85,7 @@ class Config:
     repo_path: Path
     work_dir: Path
     oracle_command: list[str]
+    oracle_runtime_s: int = DEFAULT_ORACLE_RUNTIME_S
     build_command: list[str] | None = None
     test_command: list[str] | None = None
     base_ref: str = "HEAD"
@@ -154,7 +153,7 @@ def register_project(config_file: str | Path, cfg: Config) -> Path:
 
 
 _FUNCTIONALITY_KEYS = {
-    "enabled", "command", "droppath", "runtime_s", "runtime", "timeout_s",
+    "enabled", "command", "droppath", "runtime_s", "runtime",
     "require_callback", "callback",
 }
 _CALLBACK_COMMON_KEYS = {"type", "timeout_s", "poll_interval_s"}
@@ -178,22 +177,34 @@ def parse_callback_config(raw) -> CallbackConfig | None:
     )
 
 
-def parse_functionality_check(raw) -> FunctionalityCheckConfig | None:
+def parse_functionality_check(
+    raw, default_runtime_s: int | None = None
+) -> FunctionalityCheckConfig | None:
     """Parse the optional ``functionality_check`` config section.
 
     Accepted forms: absent/false (disabled), true (execution check only, command
     derived from oracle_command), or an object with ``enabled``, ``command``,
-    ``droppath``, ``runtime_s``, ``timeout_s``, ``require_callback`` and a
-    pluggable ``callback`` object (``type`` + C2-specific fields).
+    ``droppath``, ``runtime_s``, ``require_callback`` and a pluggable
+    ``callback`` object (``type`` + C2-specific fields).
     """
     if raw is None or raw is False:
         return None
     if raw is True:
-        return FunctionalityCheckConfig(enabled=True, require_callback=False)
+        return FunctionalityCheckConfig(
+            enabled=True, runtime_s=default_runtime_s, require_callback=False
+        )
     if not isinstance(raw, dict):
         raise ValueError("functionality_check must be a boolean or an object")
     if not raw.get("enabled", True):
         return None
+    unknown = {
+        key for key, value in raw.items()
+        if key not in _FUNCTIONALITY_KEYS and not isinstance(value, dict)
+    }
+    if unknown:
+        raise ValueError(
+            "functionality_check has unknown field(s): " + ", ".join(sorted(unknown))
+        )
 
     callback_raw = raw.get("callback")
     if callback_raw is None:
@@ -222,11 +233,9 @@ def parse_functionality_check(raw) -> FunctionalityCheckConfig | None:
     if droppath is not None:
         droppath = str(droppath)
     runtime_raw = raw.get("runtime_s", raw.get("runtime"))
-    runtime_s = int(runtime_raw) if runtime_raw is not None else None
-    timeout_raw = raw.get("timeout_s")
-    timeout_s = int(timeout_raw) if timeout_raw is not None else None
-    if timeout_s is not None and timeout_s <= 0:
-        raise ValueError("functionality_check.timeout_s must be positive")
+    runtime_s = (
+        int(runtime_raw) if runtime_raw is not None else default_runtime_s
+    )
 
     require = raw.get("require_callback")
     if require is None:
@@ -241,7 +250,6 @@ def parse_functionality_check(raw) -> FunctionalityCheckConfig | None:
         command=command,
         droppath=droppath,
         runtime_s=runtime_s,
-        timeout_s=timeout_s,
         require_callback=require,
         callback=callback,
     )
@@ -253,7 +261,7 @@ _C2_SCENARIO_KEYS = {
 }
 _C2_SCENARIOS_KEYS = {
     "enabled", "scenarios", "command", "droppath", "runtime_s", "runtime",
-    "timeout_s", "callback_timeout_s", "callback",
+    "callback",
 }
 
 
@@ -328,6 +336,7 @@ def parse_c2_scenario(raw, index: int) -> C2Scenario:
 def parse_c2_scenarios(
     raw,
     fallback: FunctionalityCheckConfig | None = None,
+    default_runtime_s: int | None = None,
 ) -> C2ScenariosConfig | None:
     """Parse the optional ``c2_scenarios`` config section.
 
@@ -382,20 +391,10 @@ def parse_c2_scenarios(
     runtime_raw = raw.get("runtime_s", raw.get("runtime"))
     if runtime_raw is not None:
         runtime_s = int(runtime_raw)
-    elif fallback is not None and fallback.runtime_s is not None:
-        runtime_s = fallback.runtime_s
+    elif default_runtime_s is not None:
+        runtime_s = int(default_runtime_s)
     else:
-        runtime_s = 60  # keep the beacon alive long enough to run the scenarios
-
-    timeout_raw = raw.get("timeout_s")
-    timeout_s = int(timeout_raw) if timeout_raw is not None else None
-    if timeout_s is not None and timeout_s <= 0:
-        raise ValueError("c2_scenarios.timeout_s must be positive")
-    cb_timeout = raw.get("callback_timeout_s")
-    if cb_timeout is not None:
-        cb_timeout = float(cb_timeout)
-        if cb_timeout <= 0:
-            raise ValueError("c2_scenarios.callback_timeout_s must be positive")
+        runtime_s = DEFAULT_ORACLE_RUNTIME_S
 
     if callback is None:
         raise ValueError(
@@ -408,8 +407,6 @@ def parse_c2_scenarios(
         command=command,
         droppath=droppath,
         runtime_s=runtime_s,
-        timeout_s=timeout_s,
-        callback_timeout_s=cb_timeout,
         callback=callback,
     )
 
@@ -425,6 +422,7 @@ def snapshot_config(cfg: "Config") -> dict:
         "build_command": cfg.build_command,
         "test_command": cfg.test_command,
         "oracle_command": cfg.oracle_command,
+        "oracle_runtime_s": cfg.oracle_runtime_s,
         "exe_path": cfg.exe_path,
         "msvc": cfg.msvc,
     }
@@ -432,7 +430,6 @@ def snapshot_config(cfg: "Config") -> dict:
         data["functionality_check"] = {
             "droppath": cfg.functionality_check.droppath,
             "runtime_s": cfg.functionality_check.runtime_s,
-            "timeout_s": cfg.functionality_check.timeout_s,
             "require_callback": cfg.functionality_check.require_callback,
             "callback_type": (
                 cfg.functionality_check.callback.type
@@ -449,19 +446,37 @@ def load_config(path: str | Path) -> Config:
     base = path.parent
     env = load_env(base)
     raw = expand_env(raw, env)
+    runtime_raw = raw.pop("oracle_runtime_s", None)
+    if runtime_raw is None:
+        oracle_runtime_s = DEFAULT_ORACLE_RUNTIME_S
+    else:
+        if isinstance(runtime_raw, bool):
+            raise ValueError("oracle_runtime_s must be a positive integer")
+        try:
+            oracle_runtime_s = int(runtime_raw)
+        except (TypeError, ValueError) as e:
+            raise ValueError("oracle_runtime_s must be a positive integer") from e
+        if oracle_runtime_s <= 0:
+            raise ValueError("oracle_runtime_s must be a positive integer")
     backend = None
     if "oracle_command" not in raw:
-        raw["oracle_command"] = expand_env(default_oracle_command(env), env)
         backend = oracle_backend(env)
+        raw["oracle_command"] = expand_env(
+            default_oracle_command(env, runtime_s=oracle_runtime_s), env
+        )
 
     def resolve(p: str) -> Path:
         q = Path(p)
         return q if q.is_absolute() else (base / q).resolve()
 
     raw.pop("acceptance", None)  # obsolete: success is defined by alert changes
-    functionality_check = parse_functionality_check(raw.pop("functionality_check", None))
+    functionality_check = parse_functionality_check(
+        raw.pop("functionality_check", None), default_runtime_s=oracle_runtime_s
+    )
     c2_scenarios = parse_c2_scenarios(
-        raw.pop("c2_scenarios", None), fallback=functionality_check
+        raw.pop("c2_scenarios", None),
+        fallback=functionality_check,
+        default_runtime_s=oracle_runtime_s,
     )
     if backend is not None:
         # Backend-specific CLI options: e.g. detonatecmd.py waits for cloud
@@ -492,6 +507,7 @@ def load_config(path: str | Path) -> Config:
         repo_path=repo,
         work_dir=work,
         source_path=source,
+        oracle_runtime_s=oracle_runtime_s,
         functionality_check=functionality_check,
         c2_scenarios=c2_scenarios,
         **raw,

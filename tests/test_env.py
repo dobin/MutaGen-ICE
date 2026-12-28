@@ -75,6 +75,7 @@ def test_default_oracle_command_uses_shared_env():
         "--json",
     ]
     assert default_oracle_command(env)[0] == "python3"
+    assert default_oracle_command(env, runtime_s=45)[-2:] == ["--runtime", "45"]
 
 
 def test_load_env_reads_dotenv_next_to_config(tmp_path, monkeypatch):
@@ -122,7 +123,11 @@ def test_load_config_expands_shared_env_and_defaults_oracle(tmp_path, monkeypatc
         "--server",
         "http://detonator:8080",
         "--json",
+        "--runtime",
+        "10",
     ]
+    assert cfg.oracle_runtime_s == 10
+    assert cfg.functionality_check.runtime_s == 10
 
 
 def test_load_config_keeps_explicit_oracle_override(tmp_path):
@@ -157,6 +162,11 @@ def test_oracle_backend_detonatecmd_builds_commands():
         "python3", "/opt/detonatecmd.py",
         "--url", "http://detonator:8000", "--profile", "mde",
         "--json", "{exe}", "--droppath", r"C:\drop", "--runtime", "10",
+    ]
+    assert default_oracle_command(env, runtime_s=30) == [
+        "python3", "/opt/detonatecmd.py",
+        "--url", "http://detonator:8000", "--profile", "mde",
+        "--wait-absorber", "--json", "{exe}", "--runtime", "30",
     ]
 
 
@@ -204,7 +214,7 @@ def test_load_config_derives_backend_functionality_without_absent_wait(tmp_path,
     assert cfg.oracle_command == [
         "python3", "/opt/detonatecmd.py",
         "--url", "http://detonator:8000", "--profile", "mde",
-        "--wait-absorber", "--json", "{exe}",
+        "--wait-absorber", "--json", "{exe}", "--runtime", "10",
     ]
     func = cfg.functionality_check.command
     assert "--wait-absorber" not in func
@@ -213,6 +223,68 @@ def test_load_config_derives_backend_functionality_without_absent_wait(tmp_path,
     scenario = cfg.c2_scenarios.command
     assert "--wait-absorber" in scenario
     assert scenario[scenario.index("--runtime") + 1] == "10"
+
+
+def test_load_config_oracle_runtime_is_default_for_functionality_and_scenarios(
+    tmp_path, monkeypatch
+):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        "MUTAGEN_ORACLE_BACKEND=detonatecmd\n"
+        "DETONATE_CMD=/opt/detonatecmd.py\n"
+        "DETONATOR_URL=http://detonator:8000\n"
+        "DETONATOR_PROFILE=mde\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("MUTAGEN_ENV_FILE", str(env_file))
+
+    def write_cfg(name, runtime=None, extra=None):
+        cfg = {
+            "project_id": "p",
+            "repo_path": str(repo),
+            "work_dir": str(tmp_path / "work"),
+            "functionality_check": {"enabled": True, "require_callback": False},
+            "c2_scenarios": {
+                "scenarios": [{"name": "x", "commands": ["whoami"]}],
+                "callback": {"type": "adaptixc2"},
+            },
+        }
+        if runtime is not None:
+            cfg["oracle_runtime_s"] = runtime
+        if extra:
+            cfg.update(extra)
+        path = tmp_path / name
+        path.write_text(json.dumps(cfg), encoding="utf-8")
+        return load_config(path)
+
+    cfg = write_cfg("config.json", runtime=45)
+    assert cfg.oracle_runtime_s == 45
+    assert cfg.oracle_command[cfg.oracle_command.index("--runtime") + 1] == "45"
+    func = cfg.functionality_check.command
+    assert func[func.index("--runtime") + 1] == "45"
+    scenario = cfg.c2_scenarios.command
+    assert scenario[scenario.index("--runtime") + 1] == "45"
+
+    # Explicit per-mode runtime values still override the top-level default.
+    override = write_cfg("override.json", runtime=45, extra={
+        "functionality_check": {
+            "enabled": True, "runtime_s": 12, "require_callback": False,
+        },
+        "c2_scenarios": {
+            "runtime_s": 75,
+            "scenarios": [{"name": "x", "commands": ["whoami"]}],
+            "callback": {"type": "adaptixc2"},
+        },
+    })
+    assert override.functionality_check.runtime_s == 12
+    assert override.c2_scenarios.runtime_s == 75
+    assert override.functionality_check.command[-2:] == ["--runtime", "12"]
+    assert override.c2_scenarios.command[-2:] == ["--runtime", "75"]
+
+    with pytest.raises(ValueError, match="oracle_runtime_s"):
+        write_cfg("bad.json", runtime=0)
 
 
 def test_plugin_configs_use_shared_env(monkeypatch):
@@ -228,4 +300,3 @@ def test_plugin_configs_use_shared_env(monkeypatch):
         cfg = load_config(resolve_config_path(repo_root / "plugin" / name / "config.json"))
         assert cfg.oracle_command[cfg.oracle_command.index("--server") + 1] == "http://oracle:9999"
         assert cfg.functionality_check.droppath == r"D:\custom-drop"
-        assert cfg.functionality_check.timeout_s is None

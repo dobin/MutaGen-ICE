@@ -21,6 +21,7 @@
     "--timeout", "300"
   ],
   "exe_path": "dist/nomadx.exe",
+  "oracle_runtime_s": 10,
 
   "functionality_check": {
     "enabled": true,

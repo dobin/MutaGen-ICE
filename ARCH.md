@@ -186,7 +186,10 @@ Projects are isolated by `project_id`: changing `project_id` in a plugin config 
 - `functionality_check` — optional post-build execution + callback gate
   (`enabled`, `command`, `droppath`, `runtime_s`, `require_callback`, `callback: {type, ...}`).
 - `c2_scenarios` — optional post-`run` C2 scenarios against the
-  last completed run's best commit (`scenarios: [{name, commands, command, ...}]`).
+  last completed run's best commit (`scenarios: [{name, commands, command, ...}]`,
+  optional `max_iterations`). Detected scenario runs reuse the `Orchestrator`
+  loop with a scenario oracle until the scenario is undetected, without changing
+  the project best commit.
 - `max_iterations`, `base_ref`, agent names, `threat_intel`, timeouts.
 
 `init` copies the sources, initializes git, and verifies that the persistent

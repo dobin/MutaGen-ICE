@@ -128,6 +128,16 @@ Once `run` finishes with a undetected file, you can test scenarios.
 Scenarios are commands sent to the C2 beacon after it connects back to the C2 server, to instruct it
 to perofrm post-exploitation instructions.
 
+If a scenario execution triggers EDR alerts, the `scenario` command reuses the
+same `Orchestrator` optimization loop as `run` (analyst -> implementer ->
+build/test -> verify) with the scenario detonation acting as the oracle, until
+the scenario is undetected (or `c2_scenarios.max_iterations`, falling back to
+top-level `max_iterations`, is exhausted). The loop starts from the last
+completed `run` snapshot; accepted candidates are recorded as normal experiments
+and do not overwrite the project's best commit. Each iteration's hypothesis,
+patch and artifacts live under `artifacts/experiment-*`, while scenario
+detonations live under `artifacts/scenario-run-*/iteration-*`.
+
 The scenarios configured in the `config.json` per plugin: 
 
 ```
@@ -185,7 +195,7 @@ See [plugin/](https://github.com/dobin/MutaGen-ICE/tree/master/plugin)
 | --- | --- |
 | `init <config>` | Initialize the working copy and persistent worktree, verify the build/tests, and register the project. |
 | `run <project-or-config> [--iterations N] [--table]` | Run the optimization loop. `--table` prints an experiment overview when it finishes. |
-| `scenario <project-or-config> [--scenario NAME]` | Run configured C2 scenarios against the last completed `run` result; prints concise command status and DetonatorAgent detection/alerts. |
+| `scenario <project-or-config> [--scenario NAME]` | Run configured C2 scenarios against the last completed `run` result, optimizing detected scenarios until undetected; prints concise command status and DetonatorAgent detection/alerts. |
 | `history <project-or-config> [--table]` | Print experiment records as JSON lines, or use `--table` for a readable overview. |
 | `export <project-or-config> [-o file.md]` | Export all experiment phases and C2 scenario runs to Markdown; by default, writes to `<work_dir>/history.md`. |
 | `reset <project-or-config> [-y]` | Remove the experiment database, artifacts, worktrees, and candidate refs while keeping the registered project and imported working copy. |

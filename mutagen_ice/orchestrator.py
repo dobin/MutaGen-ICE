@@ -109,23 +109,39 @@ class Orchestrator:
         oracle: Oracle,
         agent: OpenCodeDriver,
         functionality: FunctionalityVerifier | None = None,
+        *,
+        worktree_name: str = "build",
+        update_best: bool = True,
+        record_snapshot: bool = True,
+        context_extra: dict | None = None,
     ):
         self.cfg, self.db, self.git, self.oracle, self.agent = cfg, db, git, oracle, agent
+        self.worktree_name = worktree_name
+        self.update_best = update_best
+        self.record_snapshot = record_snapshot
+        self.context_extra = context_extra or {}
         if functionality is None and cfg.functionality_check is not None and cfg.functionality_check.enabled:
             functionality = FunctionalityVerifier(
                 cfg.functionality_check, cfg.oracle_command, cfg.artifacts_dir, cfg.exe_path
             )
         self.functionality = functionality
 
-    def run(self, max_iterations: int | None = None) -> str:
+    def run(
+        self,
+        max_iterations: int | None = None,
+        *,
+        start_commit: str | None = None,
+        baseline: OracleResult | None = None,
+    ) -> str:
         cfg = self.cfg
         start = self.git.resolve(cfg.base_ref)
         best = self.db.ensure_project(cfg.project_id, str(cfg.repo_path), start)
-        baseline: OracleResult | None = None
+        if start_commit is not None:
+            best = start_commit
         limit = max_iterations or cfg.max_iterations
         log.info(
             "project %s: base %s (%s), up to %d iteration(s)",
-            cfg.project_id, cfg.base_ref, start[:10], limit,
+            cfg.project_id, cfg.base_ref, best[:10], limit,
         )
 
         for _ in range(limit):
@@ -147,13 +163,15 @@ class Orchestrator:
                 break
             if outcome != best:
                 best = outcome
-                self.db.set_best_commit(cfg.project_id, best)
+                if self.update_best:
+                    self.db.set_best_commit(cfg.project_id, best)
                 log.info("new best commit: %s", best[:10])
             if baseline is not None and baseline.undetected:
                 log.info("goal achieved: best commit %s is undetected; stopping", best[:10])
                 break
-        snapshot_id = self.db.record_run_snapshot(cfg.project_id, best, snapshot_config(cfg))
-        log.info("completed run snapshot %d: best commit %s", snapshot_id, best[:10])
+        if self.record_snapshot:
+            snapshot_id = self.db.record_run_snapshot(cfg.project_id, best, snapshot_config(cfg))
+            log.info("completed run snapshot %d: best commit %s", snapshot_id, best[:10])
         return best
 
     def _build_and_test(self, workdir: Path) -> tuple[StepResult, StepResult]:
@@ -191,7 +209,7 @@ class Orchestrator:
         # 1. Exploration (reuse accepted verification run as the new baseline)
         # A single persistent worktree is reused across experiments so ignored
         # build artifacts (object caches) survive between iterations.
-        base_wt = self.git.checkout_worktree("build", best)
+        base_wt = self.git.checkout_worktree(self.worktree_name, best)
         if baseline is None:
             build, tests = self._build_and_test(base_wt)
             if not (build.ok and tests.ok):
@@ -248,6 +266,7 @@ class Orchestrator:
             "baseline_commit": best,
             "detonation_result": baseline.metrics,
             "previous_experiments": db.history(cfg.project_id),
+            **self.context_extra,
         }
         ctx_file = exp_dir / "analysis_context.json"
         ctx_file.write_text(json.dumps(context, indent=2), encoding="utf-8")
@@ -282,7 +301,7 @@ class Orchestrator:
             log.info("  %s: %s", key.replace("_", " "), _short(value, LOG_VALUE_LIMIT))
 
         # 3. Implementation in the same persistent worktree (clean checkout at best)
-        cand_wt = self.git.checkout_worktree("build", best)
+        cand_wt = self.git.checkout_worktree(self.worktree_name, best)
         impl_ctx = exp_dir / "implementation_context.json"
         impl_ctx.write_text(
             json.dumps({"hypothesis": hypothesis, "detonation_result": baseline.metrics}, indent=2),

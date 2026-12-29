@@ -35,8 +35,10 @@ from .functionality import (
     derive_functionality_command,
 )
 from .gitmgr import GitManager
-from .oracle import _json_error_detail, _last_json_object
+from .opencode import OpenCodeDriver
+from .oracle import Oracle, OracleResult, _json_error_detail, _last_json_object
 from .report import detection_summary
+from .threat_intel import ThreatIntel
 from .util import format_command
 
 log = logging.getLogger("mutagen_ice")
@@ -128,8 +130,10 @@ class ScenarioRunner:
         artifacts_dir: Path,
         exe_path: str | None = None,
         client: CallbackIntegration | None = None,
+        threat_intel: ThreatIntel | None = None,
     ):
         self.cfg = cfg
+        self.threat_intel = threat_intel
         self.command = (
             list(cfg.command)
             if cfg.command is not None
@@ -181,6 +185,7 @@ class ScenarioRunner:
         scenario: C2Scenario,
         *,
         callback_id: str,
+        artifacts_dir: Path | None = None,
     ) -> ScenarioResult:
         start = time.monotonic()
         steps: list[dict] = []
@@ -244,13 +249,16 @@ class ScenarioRunner:
             duration_s=duration,
             callback_id=callback_id,
         )
-        self._write_scenario_artifact(index, result)
+        self._write_scenario_artifact(index, result, artifacts_dir)
         return result
 
-    def _write_scenario_artifact(self, index: int, result: ScenarioResult) -> None:
-        self.artifacts_dir.mkdir(parents=True, exist_ok=True)
+    def _write_scenario_artifact(
+        self, index: int, result: ScenarioResult, artifacts_dir: Path | None = None
+    ) -> None:
+        out_dir = artifacts_dir or self.artifacts_dir
+        out_dir.mkdir(parents=True, exist_ok=True)
         safe = re.sub(r"[^A-Za-z0-9_.-]+", "_", result.name) or "scenario"
-        path = self.artifacts_dir / f"scenario-{index + 1:02d}-{safe}.json"
+        path = out_dir / f"scenario-{index + 1:02d}-{safe}.json"
         result.raw_path = str(path)
         path.write_text(json.dumps(result.to_dict(), indent=2), encoding="utf-8")
 
@@ -260,7 +268,9 @@ class ScenarioRunner:
         workdir: Path,
         scenarios: list[C2Scenario],
         on_result: Callable[[int, C2Scenario, ScenarioResult], None] | None = None,
+        artifacts_dir: Path | None = None,
     ) -> dict:
+        out_dir = Path(artifacts_dir) if artifacts_dir is not None else self.artifacts_dir
         exe_path = workdir / self.exe_path if self.exe_path else None
         if exe_path is not None and not exe_path.is_file():
             raise ScenarioError(
@@ -280,9 +290,9 @@ class ScenarioRunner:
         )
 
         cmd = self._format_command(self.command, workdir=workdir, commit=commit, exe=exe)
-        self.artifacts_dir.mkdir(parents=True, exist_ok=True)
-        raw = self.artifacts_dir / "detonation.txt"
-        log_path = self.artifacts_dir / "detonation.log"
+        out_dir.mkdir(parents=True, exist_ok=True)
+        raw = out_dir / "detonation.txt"
+        log_path = out_dir / "detonation.log"
 
         log.info("scenarios: launching %s ...", commit[:10])
         callback_info: dict | None = None
@@ -348,6 +358,7 @@ class ScenarioRunner:
                         index,
                         scenario,
                         callback_id=callback_id,
+                        artifacts_dir=out_dir,
                     )
                     results.append(result)
 
@@ -377,6 +388,8 @@ class ScenarioRunner:
                     count_raw = detonation.get("alert_count")
                     if isinstance(count_raw, (int, float)) and int(count_raw) > alert_count:
                         alert_count = int(count_raw)
+                    if alerts and self.threat_intel is not None:
+                        self.threat_intel.enrich_alerts(alerts)
                     detected = bool(detonation.get("detected")) or alert_count > 0
                     undetected = (
                         detonation_error is None
@@ -400,7 +413,7 @@ class ScenarioRunner:
                             "commands succeeded, but EDR detected the execution: "
                             f"{detection_summary(detonation)}"
                         )
-                    self._write_scenario_artifact(index, result)
+                    self._write_scenario_artifact(index, result, out_dir)
                     log.info(
                         "scenario %s: %s (%s)",
                         result.name, "PASS" if result.ok else "FAIL", result.reason,
@@ -532,6 +545,154 @@ class ScenarioRunner:
         return metrics
 
 
+def _scenario_definitions(scenarios: list[C2Scenario]) -> list[dict]:
+    return [
+        {
+            "name": scenario.name,
+            "description": scenario.description,
+            "commands": list(scenario.commands),
+            "expect_contains": list(scenario.expect_contains),
+            "expect_regex": scenario.expect_regex,
+            "timeout_s": scenario.timeout_s,
+        }
+        for scenario in scenarios
+    ]
+
+
+def _scenario_oracle_result(commit: str, summary: dict) -> OracleResult:
+    """Turn a ScenarioRunner summary into the OracleResult consumed by evaluate()."""
+    metrics = dict(summary.get("detonation") or {})
+    if summary.get("detonation_error"):
+        metrics["status"] = "error"
+        metrics["error"] = str(summary.get("detonation_error"))
+        metrics["correctness_passed"] = False
+    else:
+        metrics.setdefault("detected", bool(summary.get("detected")))
+        metrics.setdefault("alerts", list(summary.get("alerts") or []))
+        metrics.setdefault(
+            "alert_count",
+            summary.get("alert_count", len(metrics.get("alerts") or [])),
+        )
+        metrics.setdefault(
+            "correctness_passed", metrics.get("status") != "error"
+        )
+    return OracleResult(
+        commit=commit,
+        metrics=metrics,
+        raw_path=summary.get("detonation_artifact"),
+    )
+
+
+def _scenario_execution_ok(summary: dict) -> tuple[bool, str]:
+    results = summary.get("scenarios") or []
+    if not results:
+        return False, "no scenario result recorded"
+    failures = [
+        str(result.get("execution_reason") or result.get("reason") or "failed")
+        for result in results
+        if not result.get("execution_ok")
+    ]
+    if failures:
+        return False, "; ".join(failures)
+    return True, ""
+
+
+def _build_and_test(cfg: Config, workdir: Path):
+    from .orchestrator import run_step
+
+    build = run_step(cfg.build_command, workdir, cfg.step_timeout_s, msvc=cfg.msvc)
+    if build.ok and cfg.exe_path and not (workdir / cfg.exe_path).is_file():
+        build = type(build)(
+            False,
+            f"build succeeded but exe not produced: {cfg.exe_path}",
+            build.duration_s,
+        )
+    if not build.ok:
+        return build, type(build)(False, "(skipped: build failed)")
+    tests = run_step(cfg.test_command, workdir, cfg.step_timeout_s, msvc=cfg.msvc)
+    return build, tests
+
+
+class ScenarioOracle(Oracle):
+    """Expose a C2 scenario run through the normal Oracle interface.
+
+    ``Orchestrator`` can then drive the exact same optimization loop as ``run``:
+    each candidate is executed through the configured C2 scenario(s), and its
+    detonation metrics are evaluated like any other oracle result. Scenario
+    command failures mark the measurement as failed so the candidate is
+    rejected rather than accepted for merely avoiding EDR alerts.
+    """
+
+    def __init__(
+        self,
+        runner: ScenarioRunner,
+        scenarios: list[C2Scenario],
+        artifacts_dir: Path,
+        baseline_summaries: dict[str, dict] | None = None,
+    ):
+        self.runner = runner
+        self.scenarios = list(scenarios)
+        self.artifacts_dir = artifacts_dir
+        self.summaries: dict[str, dict] = dict(baseline_summaries or {})
+        self._run_no = 0
+
+    def run(self, commit: str, workdir: Path, run_type: str) -> OracleResult:
+        self._run_no += 1
+        out_dir = self.artifacts_dir / f"iteration-{self._run_no:04d}"
+        try:
+            summary = self.runner.run(
+                commit, workdir, self.scenarios, artifacts_dir=out_dir
+            )
+        except (ScenarioError, FunctionalityError) as e:
+            out_dir.mkdir(parents=True, exist_ok=True)
+            (out_dir / "error.txt").write_text(str(e), encoding="utf-8")
+            metrics = {
+                "status": "error",
+                "error": str(e),
+                "detected": False,
+                "alerts": [],
+                "correctness_passed": False,
+            }
+            return OracleResult(commit, metrics, raw_path=str(out_dir / "error.txt"))
+
+        self.summaries[commit] = summary
+        result = _scenario_oracle_result(commit, summary)
+        commands_ok, commands_reason = _scenario_execution_ok(summary)
+        if not commands_ok:
+            metrics = dict(result.metrics)
+            metrics["status"] = "error"
+            metrics["error"] = f"scenario command failed: {commands_reason}"
+            metrics["correctness_passed"] = False
+            return OracleResult(commit, metrics, raw_path=result.raw_path)
+        return result
+
+
+def _scenario_error_summary(
+    db: Database,
+    scenario_run_id: int,
+    inv_dir: Path,
+    snapshot: dict,
+    commit: str,
+    reason: str,
+) -> dict:
+    summary = {
+        "scenario_run_id": scenario_run_id,
+        "snapshot_id": snapshot.get("id"),
+        "seed_commit": commit,
+        "commit": commit,
+        "status": "error",
+        "ok": False,
+        "error": reason,
+        "scenarios": [],
+    }
+    inv_dir.mkdir(parents=True, exist_ok=True)
+    (inv_dir / "summary.json").write_text(
+        json.dumps(summary, indent=2), encoding="utf-8"
+    )
+    db.finish_scenario_run(scenario_run_id, "error", summary)
+    return summary
+
+
 def _effective_config(cfg: Config, snapshot: dict) -> Config:
     meta = snapshot.get("config") or {}
     if not isinstance(meta, dict):
@@ -581,8 +742,17 @@ def run_scenarios(
     git: GitManager,
     selected_scenarios: list[str] | None = None,
     snapshot: dict | None = None,
+    *,
+    agent=None,
+    threat_intel: ThreatIntel | None = None,
+    max_iterations: int | None = None,
 ) -> dict:
-    """Run configured C2 scenarios against the latest completed run."""
+    """Run configured C2 scenarios against the latest completed run.
+
+    If the baseline scenario triggers EDR alerts, the same analyst/implementer
+    loop as ``run`` is used to improve the code for the selected scenario(s)
+    until the execution is undetected or the iteration budget is exhausted.
+    """
     scenarios_cfg = cfg.c2_scenarios
     if scenarios_cfg is None or not scenarios_cfg.enabled:
         raise ScenarioError(
@@ -608,61 +778,30 @@ def run_scenarios(
     if not scenarios:
         raise ScenarioError("no scenarios selected")
 
-    commit = str(snapshot["commit_sha"])
+    seed_commit = str(snapshot["commit_sha"])
     effective = _effective_config(cfg, snapshot)
     scenario_run_id = db.create_scenario_run(
-        cfg.project_id, int(snapshot["id"]), commit
+        cfg.project_id, int(snapshot["id"]), seed_commit
     )
     inv_dir = cfg.artifacts_dir / f"scenario-run-{scenario_run_id:04d}"
     inv_dir.mkdir(parents=True, exist_ok=True)
     log.info(
         "scenario run %d: snapshot %s, commit %s (%d scenario(s))",
-        scenario_run_id, snapshot.get("id"), commit[:10], len(scenarios),
+        scenario_run_id, snapshot.get("id"), seed_commit[:10], len(scenarios),
     )
-
-    from .orchestrator import run_step
 
     client: CallbackIntegration | None = None
     try:
-        wt = git.checkout_worktree("scenarios", commit)
-        build = run_step(effective.build_command, wt, effective.step_timeout_s, msvc=effective.msvc)
-        if build.ok and effective.exe_path and not (wt / effective.exe_path).is_file():
-            build = type(build)(
-                False,
-                f"build succeeded but exe not produced: {effective.exe_path}",
-                build.duration_s,
+        wt = git.checkout_worktree("scenarios", seed_commit)
+        build, tests_step = _build_and_test(effective, wt)
+        if not build.ok or not tests_step.ok:
+            if not build.ok:
+                reason = f"build failed for {seed_commit[:10]}: {build.output}"
+            else:
+                reason = f"test_command failed for {seed_commit[:10]}: {tests_step.output}"
+            return _scenario_error_summary(
+                db, scenario_run_id, inv_dir, snapshot, seed_commit, reason
             )
-        if not build.ok:
-            reason = f"build failed for {commit[:10]}: {build.output}"
-            summary = {
-                "scenario_run_id": scenario_run_id,
-                "snapshot_id": snapshot.get("id"),
-                "commit": commit,
-                "status": "error",
-                "ok": False,
-                "error": reason,
-                "scenarios": [],
-            }
-            (inv_dir / "summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
-            db.finish_scenario_run(scenario_run_id, "error", summary)
-            return summary
-        tests_step = run_step(
-            effective.test_command, wt, effective.step_timeout_s, msvc=effective.msvc
-        )
-        if not tests_step.ok:
-            reason = f"test_command failed for {commit[:10]}: {tests_step.output}"
-            summary = {
-                "scenario_run_id": scenario_run_id,
-                "snapshot_id": snapshot.get("id"),
-                "commit": commit,
-                "status": "error",
-                "ok": False,
-                "error": reason,
-                "scenarios": [],
-            }
-            (inv_dir / "summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
-            db.finish_scenario_run(scenario_run_id, "error", summary)
-            return summary
 
         try:
             client = create_callback(scenarios_cfg.callback) if scenarios_cfg.callback else None
@@ -674,46 +813,90 @@ def run_scenarios(
             inv_dir,
             effective.exe_path,
             client=client,
+            threat_intel=threat_intel,
         )
         client = runner.client
 
-        def record(index: int, scenario: C2Scenario, result: ScenarioResult) -> None:
-            db.record_scenario_result(
-                scenario_run_id,
-                scenario.name,
-                index,
-                "passed" if result.ok else "failed",
-                result.reason,
-                result.to_dict(),
-                result.duration_s,
+        try:
+            runner_summary = runner.run(seed_commit, wt, scenarios)
+        except (ScenarioError, FunctionalityError) as e:
+            return _scenario_error_summary(
+                db, scenario_run_id, inv_dir, snapshot, seed_commit, str(e)
             )
 
-        try:
-            runner_summary = runner.run(commit, wt, scenarios, on_result=record)
-        except (ScenarioError, FunctionalityError) as e:
-            summary = {
-                "scenario_run_id": scenario_run_id,
-                "snapshot_id": snapshot.get("id"),
-                "commit": commit,
-                "status": "error",
-                "ok": False,
-                "error": str(e),
-                "scenarios": [],
-            }
-            (inv_dir / "summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
-            db.finish_scenario_run(scenario_run_id, "error", summary)
-            return summary
+        best_commit = seed_commit
+        best_summary = runner_summary
+        if runner_summary.get("detected"):
+            from .orchestrator import Orchestrator
+
+            limit = max_iterations
+            if limit is None:
+                limit = (
+                    scenarios_cfg.max_iterations
+                    if scenarios_cfg.max_iterations is not None
+                    else cfg.max_iterations
+                )
+            if agent is None:
+                agent = OpenCodeDriver(
+                    effective.agent_timeout_s,
+                    effective.opencode_model,
+                    work_dir=effective.work_dir,
+                    artifacts_dir=effective.artifacts_dir,
+                )
+            oracle = ScenarioOracle(
+                runner, scenarios, inv_dir, {seed_commit: runner_summary}
+            )
+            scenario_cfg = replace(effective, functionality_check=None)
+            best_commit = Orchestrator(
+                scenario_cfg,
+                db,
+                git,
+                oracle,
+                agent,
+                worktree_name="scenarios",
+                update_best=False,
+                record_snapshot=False,
+                context_extra={
+                    "task": "c2_scenario",
+                    "scenarios": _scenario_definitions(scenarios),
+                },
+            ).run(
+                limit,
+                start_commit=seed_commit,
+                baseline=_scenario_oracle_result(seed_commit, runner_summary),
+            )
+            best_summary = oracle.summaries.get(best_commit, runner_summary)
 
         summary = {
+            **best_summary,
             "scenario_run_id": scenario_run_id,
             "snapshot_id": snapshot.get("id"),
-            "commit": commit,
-            **runner_summary,
+            "seed_commit": seed_commit,
+            "commit": best_commit,
+            "optimized": best_commit != seed_commit,
         }
         status = "passed" if summary.get("ok") and summary.get("failed", 0) == 0 else "failed"
-        (inv_dir / "summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
-        db.finish_scenario_run(scenario_run_id, status, summary)
         summary["status"] = status
+        for index, result in enumerate(summary.get("scenarios") or []):
+            if not isinstance(result, dict):
+                continue
+            name = str(
+                result.get("name")
+                or (scenarios[index].name if index < len(scenarios) else f"scenario-{index + 1}")
+            )
+            db.record_scenario_result(
+                scenario_run_id,
+                name,
+                index,
+                "passed" if result.get("ok") else "failed",
+                str(result.get("reason") or ""),
+                result,
+                float(result.get("duration_s") or 0.0),
+            )
+        (inv_dir / "summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
+        db.finish_scenario_run(
+            scenario_run_id, status, summary, commit_sha=best_commit
+        )
         return summary
     finally:
         if client is not None:
@@ -727,6 +910,7 @@ def run_scenarios(
 
 __all__ = [
     "ScenarioError",
+    "ScenarioOracle",
     "ScenarioResult",
     "ScenarioRunner",
     "run_scenarios",

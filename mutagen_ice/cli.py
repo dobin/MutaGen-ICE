@@ -40,6 +40,10 @@ def main(argv: list[str] | None = None) -> int:
         "--scenario", action="append", dest="selected_scenarios", metavar="NAME",
         help="run only this configured scenario (repeatable)",
     )
+    sc.add_argument(
+        "--iterations", type=int,
+        help="override max iterations for scenario optimization",
+    )
     h = sub.add_parser("history", help="print experiment history")
     h.add_argument("config")
     h.add_argument("--table", action="store_true", help="print an overview table instead of JSON lines")
@@ -125,10 +129,17 @@ def main(argv: list[str] | None = None) -> int:
         from .report import detection_summary
         from .scenarios import ScenarioError, run_scenarios
 
+        threat_intel = (
+            ThreatIntel(cfg.threat_intel_url, cfg.threat_intel_timeout_s, cfg.threat_intel_cache_path)
+            if cfg.threat_intel
+            else None
+        )
         try:
             summary = run_scenarios(
                 cfg, db, GitManager(cfg.repo_path, cfg.worktrees_dir, cfg.project_id),
                 selected_scenarios=args.selected_scenarios,
+                threat_intel=threat_intel,
+                max_iterations=args.iterations,
             )
         except ScenarioError as e:
             print(f"error: {e}", file=sys.stderr)

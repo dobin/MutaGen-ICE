@@ -1083,3 +1083,110 @@ def test_format_experiments_markdown_includes_scenario_runs():
     assert "Image Name PID" not in md
     assert "Commands executed:** True" in md
     db.close()
+
+
+class _ScenarioOptAgent:
+    def __init__(self):
+        self.hypotheses = []
+
+    def run_json(self, workdir, agent, instruction, context_file=None):
+        if context_file is not None:
+            self.hypotheses.append(json.loads(Path(context_file).read_text()))
+        return {
+            "detection_trigger": "process injection bypasses",
+            "hypothesis": "use a stealthier injection technique",
+            "proposed_change": "replace the injection API",
+            "falsification": "same alert still fires",
+        }
+
+    def run(self, workdir, agent, instruction, context_file=None):
+        (Path(workdir) / "x.txt").write_text("stealthier injection", encoding="utf-8")
+        return "changed injection"
+
+
+def test_coordinator_optimizes_detected_scenario_until_undetected(tmp_path, monkeypatch):
+    import mutagen_ice.scenarios as ft
+
+    repo = _make_repo(tmp_path)
+    counter = tmp_path / "detonation-count"
+    script = tmp_path / "toggle_detonate.py"
+    script.write_text(
+        "import json, pathlib, time\n"
+        f"counter = pathlib.Path({str(counter)!r})\n"
+        "count = int(counter.read_text()) if counter.exists() else 0\n"
+        "count += 1\n"
+        "counter.write_text(str(count))\n"
+        "if count == 1:\n"
+        "    payload = {'status': 'virus', 'executionStarted': True, 'detected': True, "
+        "'alerts': [{'title': 'A process was injected with potentially malicious code', "
+        "'severity': 'medium'}]}\n"
+        "else:\n"
+        "    payload = {'status': 'ok', 'executionStarted': True, 'detected': False, 'alerts': []}\n"
+        "print(json.dumps(payload), flush=True)\n"
+        "time.sleep(0.1)\n",
+        encoding="utf-8",
+    )
+    cfg = Config(
+        project_id="p",
+        repo_path=repo,
+        work_dir=tmp_path / "work",
+        oracle_command=[sys.executable, "-c", "print('oracle')"],
+        build_command=[sys.executable, "-c", "pass"],
+        max_iterations=3,
+        c2_scenarios=C2ScenariosConfig(
+            command=[sys.executable, str(script)],
+            callback=CallbackConfig(type="fake"),
+            scenarios=[
+                C2Scenario(
+                    name="shellcode_injection",
+                    commands=["inject"],
+                    expect_contains=["injected"],
+                )
+            ],
+        ),
+    )
+    db = Database(cfg.db_path)
+    g = GitManager(repo, cfg.worktrees_dir)
+    start = g.resolve("HEAD")
+    db.ensure_project("p", str(repo), start)
+    snapshot_id = db.record_run_snapshot(
+        "p", start, {"build_command": cfg.build_command, "oracle_command": cfg.oracle_command}
+    )
+    client = _FakeClient([
+        {"ok": True, "output": "injected"},
+        {"ok": True, "output": "injected"},
+    ])
+    monkeypatch.setattr(ft, "create_callback", lambda cb: client)
+    agent = _ScenarioOptAgent()
+
+    summary = run_scenarios(cfg, db, g, agent=agent)
+
+    assert summary["ok"] is True
+    assert summary["status"] == "passed"
+    assert summary["seed_commit"] == start
+    assert summary["commit"] != start
+    assert summary["optimized"] is True
+    assert summary["detected"] is False
+    assert summary["scenarios"][0]["ok"] is True
+    experiments = db.experiment_records("p")
+    assert len(experiments) == 1
+    assert experiments[0]["decision"] == "accepted"
+    attempt_hypothesis = json.loads(experiments[0]["hypothesis"])
+    assert attempt_hypothesis["hypothesis"] == "use a stealthier injection technique"
+    assert agent.hypotheses[0]["task"] == "c2_scenario"
+    assert agent.hypotheses[0]["scenarios"][0]["name"] == "shellcode_injection"
+    # Project best and snapshot seed stay untouched by scenario optimization.
+    assert db.project("p")["best_commit"] == start
+    assert db.run_snapshot(snapshot_id)["commit_sha"] == start
+    rows = db.scenario_runs("p")
+    assert rows[0]["status"] == "passed"
+    assert rows[0]["commit_sha"] == summary["commit"]
+    result_rows = db.scenario_results(rows[0]["id"])
+    assert [(r["scenario_name"], r["status"]) for r in result_rows] == [
+        ("shellcode_injection", "passed")
+    ]
+    assert Path(summary["detonation_artifact"]).is_file()
+    assert (cfg.artifacts_dir / "experiment-0001" / "hypothesis.json").is_file()
+    assert (cfg.artifacts_dir / "scenario-run-0001" / "iteration-0001" / "detonation.txt").is_file()
+    assert any(r.endswith("/experiment-0001") for r in g.mutagen_refs())
+    db.close()

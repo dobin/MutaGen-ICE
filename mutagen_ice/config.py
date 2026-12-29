@@ -83,6 +83,7 @@ class C2ScenariosConfig:
     droppath: str | None = None
     runtime_s: int | None = None
     callback: CallbackConfig | None = None
+    max_iterations: int | None = None  # None: fall back to top-level max_iterations
 
 
 @dataclass
@@ -294,7 +295,7 @@ _C2_SCENARIO_KEYS = {
 }
 _C2_SCENARIOS_KEYS = {
     "enabled", "scenarios", "command", "droppath", "runtime_s", "runtime",
-    "callback",
+    "callback", "max_iterations",
 }
 
 
@@ -429,6 +430,18 @@ def parse_c2_scenarios(
     else:
         runtime_s = DEFAULT_ORACLE_RUNTIME_S
 
+    max_iterations_raw = raw.get("max_iterations")
+    max_iterations = None
+    if max_iterations_raw is not None:
+        if isinstance(max_iterations_raw, bool):
+            raise ValueError("c2_scenarios.max_iterations must be a positive integer")
+        try:
+            max_iterations = int(max_iterations_raw)
+        except (TypeError, ValueError) as e:
+            raise ValueError("c2_scenarios.max_iterations must be a positive integer") from e
+        if max_iterations <= 0:
+            raise ValueError("c2_scenarios.max_iterations must be a positive integer")
+
     if callback is None:
         raise ValueError(
             "c2_scenarios requires a callback plugin (set c2_scenarios.callback "
@@ -441,6 +454,7 @@ def parse_c2_scenarios(
         droppath=droppath,
         runtime_s=runtime_s,
         callback=callback,
+        max_iterations=max_iterations,
     )
 
 

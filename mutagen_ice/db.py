@@ -265,12 +265,25 @@ class Database:
         self.conn.commit()
         return cur.lastrowid
 
-    def finish_scenario_run(self, scenario_run_id: int, status: str, summary: dict) -> None:
-        self.conn.execute(
-            "UPDATE scenario_runs SET status=?, summary=?, completed_at=CURRENT_TIMESTAMP "
-            "WHERE id=?",
-            (status, json.dumps(summary), scenario_run_id),
-        )
+    def finish_scenario_run(
+        self,
+        scenario_run_id: int,
+        status: str,
+        summary: dict,
+        commit_sha: str | None = None,
+    ) -> None:
+        if commit_sha is None:
+            self.conn.execute(
+                "UPDATE scenario_runs SET status=?, summary=?, completed_at=CURRENT_TIMESTAMP "
+                "WHERE id=?",
+                (status, json.dumps(summary), scenario_run_id),
+            )
+        else:
+            self.conn.execute(
+                "UPDATE scenario_runs SET status=?, summary=?, commit_sha=?, "
+                "completed_at=CURRENT_TIMESTAMP WHERE id=?",
+                (status, json.dumps(summary), commit_sha, scenario_run_id),
+            )
         self.conn.commit()
 
     def record_scenario_result(

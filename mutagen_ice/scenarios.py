@@ -504,6 +504,11 @@ class ScenarioRunner:
                     )
                     if on_result is not None:
                         on_result(index, scenarios[index], result)
+            except KeyboardInterrupt:
+                log.warning(
+                    "scenarios: interrupted by user (Ctrl-C); stopping detonation harness ..."
+                )
+                raise
             finally:
                 # Always let the detonation harness shut down (and release its
                 # lock / kill the remote process) even if a later step failed.
@@ -924,6 +929,11 @@ def run_scenarios(
     )
 
     client: CallbackIntegration | None = None
+    best_commit = seed_commit
+    best_summary: dict = {}
+    experiment_ids: list[int] = []
+    before_ids: set[int] = set()
+    results_recorded = False
     try:
         wt = git.checkout_worktree("scenarios", seed_commit)
         build, tests_step = _build_and_test(effective, wt)
@@ -957,9 +967,7 @@ def run_scenarios(
                 db, scenario_run_id, inv_dir, snapshot, seed_commit, str(e)
             )
 
-        best_commit = seed_commit
         best_summary = runner_summary
-        experiment_ids: list[int] = []
         if runner_summary.get("detected"):
             from .orchestrator import Orchestrator
 
@@ -1036,11 +1044,63 @@ def run_scenarios(
                 result,
                 float(result.get("duration_s") or 0.0),
             )
+        results_recorded = True
         (inv_dir / "summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
         db.finish_scenario_run(
             scenario_run_id, status, summary, commit_sha=best_commit
         )
         return summary
+    except KeyboardInterrupt:
+        log.warning(
+            "scenario run %d interrupted by user (Ctrl-C); recording partial result",
+            scenario_run_id,
+        )
+        if before_ids:
+            experiment_ids = [
+                row["id"]
+                for row in db.experiment_records(cfg.project_id)
+                if row["id"] not in before_ids
+            ]
+        summary = {
+            **best_summary,
+            "scenario_run_id": scenario_run_id,
+            "snapshot_id": snapshot.get("id"),
+            "seed_commit": seed_commit,
+            "commit": best_commit,
+            "optimized": best_commit != seed_commit,
+            "experiment_ids": experiment_ids,
+            "status": "interrupted",
+            "ok": False,
+            "error": "interrupted by user (Ctrl-C)",
+        }
+        if not results_recorded:
+            for index, result in enumerate(summary.get("scenarios") or []):
+                if not isinstance(result, dict):
+                    continue
+                name = str(
+                    result.get("name")
+                    or (
+                        scenarios[index].name
+                        if index < len(scenarios)
+                        else f"scenario-{index + 1}"
+                    )
+                )
+                db.record_scenario_result(
+                    scenario_run_id,
+                    name,
+                    index,
+                    "passed" if result.get("ok") else "failed",
+                    str(result.get("reason") or "interrupted by user (Ctrl-C)"),
+                    result,
+                    float(result.get("duration_s") or 0.0),
+                )
+        (inv_dir / "summary.json").write_text(
+            json.dumps(summary, indent=2), encoding="utf-8"
+        )
+        db.finish_scenario_run(
+            scenario_run_id, "interrupted", summary, commit_sha=best_commit
+        )
+        raise
     finally:
         if client is not None:
             close = getattr(client, "close", None)

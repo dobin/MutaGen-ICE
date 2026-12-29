@@ -25,6 +25,16 @@ def _print_table(text: str) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
+    try:
+        return _main(argv)
+    except KeyboardInterrupt:
+        logging.getLogger("mutagen_ice").warning(
+            "interrupted by user (Ctrl-C); exiting"
+        )
+        return 130
+
+
+def _main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="mutagen-ice")
     sub = p.add_subparsers(dest="cmd", required=True)
     r = sub.add_parser("run", help="run the optimization loop")

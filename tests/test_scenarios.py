@@ -729,6 +729,50 @@ def test_runner_stops_detonation_gracefully_on_callback_timeout(tmp_path):
     assert (tmp_path / "artifacts" / "detonation.txt").is_file()
 
 
+def test_runner_stops_detonation_gracefully_on_keyboard_interrupt(tmp_path):
+    workdir = tmp_path / "wt"
+    workdir.mkdir()
+    marker = workdir / "stopped"
+    ready = workdir / "ready"
+    script_path = tmp_path / "cleanup_interrupt.py"
+    script_path.write_text(
+        "import json, pathlib, signal, sys, time\n"
+        f"marker = pathlib.Path({str(marker)!r})\n"
+        f"ready = pathlib.Path({str(ready)!r})\n"
+        "def stop(sig, frame):\n"
+        "    marker.write_text('cleaned')\n"
+        "    print(json.dumps({'status': 'ok', 'executionStarted': True, "
+        "'detected': False, 'alerts': []}), flush=True)\n"
+        "    sys.exit(0)\n"
+        "signal.signal(signal.SIGINT, stop)\n"
+        "ready.write_text('ready')\n"
+        "while True:\n"
+        "    time.sleep(0.05)\n",
+        encoding="utf-8",
+    )
+
+    class _InterruptClient(_FakeClient):
+        def wait_for_new_callback(self, before_ids, timeout_s=None):
+            import time
+
+            deadline = time.monotonic() + 5
+            while not ready.exists() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            raise KeyboardInterrupt
+
+    cfg = C2ScenariosConfig(
+        command=[sys.executable, str(script_path)],
+        callback=CallbackConfig(type="fake", timeout_s=1),
+    )
+    runner = ScenarioRunner(
+        cfg, [], tmp_path / "artifacts", exe_path=None, client=_InterruptClient()
+    )
+    with pytest.raises(KeyboardInterrupt):
+        runner.run("deadbeef", workdir, [C2Scenario(name="x", commands=["shell x"])])
+    assert marker.is_file() and marker.read_text() == "cleaned"
+    assert (tmp_path / "artifacts" / "detonation.txt").is_file()
+
+
 def test_runner_checks_expectations_against_untruncated_output(tmp_path):
     workdir = tmp_path / "wt"
     workdir.mkdir()
@@ -1224,6 +1268,68 @@ class _ScenarioOptAgent:
     def run(self, workdir, agent, instruction, context_file=None):
         (Path(workdir) / "x.txt").write_text("stealthier injection", encoding="utf-8")
         return "changed injection"
+
+
+class _InterruptAgent:
+    def run_json(self, workdir, agent, instruction, context_file=None):
+        raise KeyboardInterrupt
+
+
+def test_coordinator_records_interrupted_scenario_run_and_experiment(tmp_path, monkeypatch):
+    import mutagen_ice.scenarios as ft
+
+    repo = _make_repo(tmp_path)
+    script = tmp_path / "detected_detonate.py"
+    script.write_text(
+        "import json, time\n"
+        "print(json.dumps({'status': 'virus', 'executionStarted': True, 'detected': True, "
+        "'alerts': [{'title': 'Test alert', 'severity': 'medium'}]}), flush=True)\n"
+        "time.sleep(0.05)\n",
+        encoding="utf-8",
+    )
+    cfg = Config(
+        project_id="p",
+        repo_path=repo,
+        work_dir=tmp_path / "work",
+        oracle_command=[sys.executable, "-c", "print('oracle')"],
+        build_command=[sys.executable, "-c", "pass"],
+        max_iterations=2,
+        c2_scenarios=C2ScenariosConfig(
+            command=[sys.executable, str(script)],
+            callback=CallbackConfig(type="fake"),
+            scenarios=[
+                C2Scenario(name="shellcode_injection", commands=["inject"])
+            ],
+        ),
+    )
+    db = Database(cfg.db_path)
+    g = GitManager(repo, cfg.worktrees_dir)
+    start = g.resolve("HEAD")
+    db.ensure_project("p", str(repo), start)
+    snapshot_id = db.record_run_snapshot(
+        "p", start, {"build_command": cfg.build_command, "oracle_command": cfg.oracle_command}
+    )
+    client = _FakeClient([{"ok": True, "output": "injected"}])
+    monkeypatch.setattr(ft, "create_callback", lambda cb: client)
+
+    with pytest.raises(KeyboardInterrupt):
+        run_scenarios(cfg, db, g, agent=_InterruptAgent())
+
+    runs = db.scenario_runs("p")
+    assert len(runs) == 1
+    assert runs[0]["status"] == "interrupted"
+    summary = runs[0]["summary"]
+    assert summary["error"] == "interrupted by user (Ctrl-C)"
+    assert summary["snapshot_id"] == snapshot_id
+    assert client.closed is True
+    experiments = db.experiment_records("p")
+    assert len(experiments) == 1
+    assert experiments[0]["decision"] == "interrupted"
+    assert experiments[0]["state"] == "FAILED"
+    assert "interrupted" in experiments[0]["decision_reason"]
+    artifacts = cfg.artifacts_dir / f"scenario-run-{runs[0]['id']:04d}"
+    assert json.loads((artifacts / "summary.json").read_text())["status"] == "interrupted"
+    db.close()
 
 
 def test_coordinator_optimizes_detected_scenario_until_undetected(tmp_path, monkeypatch):

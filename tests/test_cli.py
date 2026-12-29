@@ -62,6 +62,19 @@ def test_cli_report_and_history_commands(tmp_path, capsys):
     assert lines[0]["decision"] == "accepted"
 
 
+def test_cli_catches_keyboard_interrupt_without_traceback(tmp_path, monkeypatch, capsys):
+    cfg_path, _repo, _work = _write_config(tmp_path)
+
+    def interrupt(self, _iterations=None):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr("mutagen_ice.cli.Orchestrator.run", interrupt)
+    assert main(["run", str(cfg_path)]) == 130
+    captured = capsys.readouterr()
+    assert "Traceback" not in captured.out
+    assert "Traceback" not in captured.err
+
+
 def test_cli_scenario_requires_completed_run(tmp_path, capsys):
     cfg_path, _repo, _work = _write_config(
         tmp_path,

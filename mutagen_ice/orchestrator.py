@@ -150,6 +150,17 @@ class Orchestrator:
             log.info("iteration %d (experiment %d): base %s", iteration, exp_id, best[:10])
             try:
                 outcome, baseline = self._iterate(exp_id, iteration, best, baseline)
+            except KeyboardInterrupt:
+                log.warning(
+                    "experiment %d interrupted by user (Ctrl-C); stopping", exp_id
+                )
+                self.db.update_experiment(
+                    exp_id,
+                    state="FAILED",
+                    decision="interrupted",
+                    decision_reason="interrupted by user (Ctrl-C)",
+                )
+                raise
             except RunAborted as e:
                 log.error("experiment %d aborted: %s", exp_id, e)
                 self.db.update_experiment(exp_id, state="FAILED", decision="failed", decision_reason=str(e))

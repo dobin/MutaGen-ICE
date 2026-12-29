@@ -191,6 +191,20 @@ def test_runner_enforces_total_detonation_deadline_from_launch(tmp_path, monkeyp
     assert summary["ok"] is False
     assert "timed out after 1s" in summary["error"]
 
+def test_havoc_shellcode_scenario_verifies_remote_target_side_effect():
+    repo_root = Path(__file__).resolve().parent.parent
+    raw = json.loads((repo_root / "plugin" / "havoc" / "config.json").read_text())
+    scenarios = {
+        item["name"]: item for item in raw["c2_scenarios"]["scenarios"]
+    }
+    injection = scenarios["shellcode_injection"]
+    commands = "\n".join(injection["commands"])
+    assert "create_temp_file.bin" in commands
+    assert "TARGET_INJECTION_OK" in commands
+    assert "Successful injected shellcode" in injection["expect_contains"]
+    assert "TARGET_INJECTION_OK" in injection["expect_contains"]
+
+
 def test_load_config_parses_c2_scenarios(tmp_path):
     cfg_file = tmp_path / "config.json"
     cfg_file.write_text(json.dumps({

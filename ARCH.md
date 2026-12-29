@@ -95,6 +95,12 @@ The same persistent worktree is reset to the best commit. The implementer agent
 must not commit — the orchestrator does that. If it makes no changes, the experiment
 fails.
 
+Detection evasion must preserve functionality and observable semantics. Both agents
+are instructed not to skip, disable, redirect, stub or fake an operation, or change
+its target (for example, shellcode injection must still target the requested remote
+PID, not the beacon's own process). Scenario expectations should verify the intended
+target-side effect rather than only a success message.
+
 ### Stage 4 — Build and test
 
 The orchestrator runs `build_command` and `test_command` in the candidate worktree.

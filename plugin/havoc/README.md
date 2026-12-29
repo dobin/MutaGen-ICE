@@ -150,14 +150,26 @@ execution fail the scenario.
 
 ### Shellcode injection (`shellcode_injection`)
 
-1. `shellcode inject x64 StartMenuExperienceHost.exe data/shellcodes/print_message.bin` —
-   resolves the PID of `StartMenuExperienceHost.exe` with `proc grep` and injects the x64
-   `print_message` shellcode into that process.
+The example scenario uses `create_temp_file.bin`, which creates
+`%TEMP%\<current-pid>.txt` in the process where it executes, so the test can
+prove the shellcode ran in the remote target rather than in the beacon:
 
-Expectation: command output contains `Successful injected shellcode`, and
-DetonatorAgent reports no EDR alerts during the full scenario runtime. Command
-success is only a precondition; alerts emitted during or shortly after
-execution fail the scenario.
+1. `shell powershell ...` — removes stale `%TEMP%\<StartMenuExperienceHost pid>.txt`
+   marker files from earlier runs.
+2. `shellcode inject x64 StartMenuExperienceHost.exe data/shellcodes/create_temp_file.bin` —
+   resolves the PID of `StartMenuExperienceHost.exe` with `proc grep` and injects the x64
+   shellcode into that process.
+3. `shell powershell ...` — checks that one of the current
+   `StartMenuExperienceHost.exe` PIDs has its own `%TEMP%\<pid>.txt` marker file
+   and prints `TARGET_INJECTION_OK pid=<pid>`.
+
+Expectation: command output contains `Successful injected shellcode` and
+`TARGET_INJECTION_OK`, and DetonatorAgent reports no EDR alerts during the full
+scenario runtime. Checking the target-side marker matters: a change that executes
+the shellcode in the beacon process (or skips injection) can still return
+`Successful injected shellcode` but fails the marker check. Command success is
+only a precondition; alerts emitted during or shortly after execution fail the
+scenario.
 
 ## Example config
 

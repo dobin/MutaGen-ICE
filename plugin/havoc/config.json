@@ -63,11 +63,13 @@
       },
       {
         "name": "shellcode_injection",
-        "description": "Inject the print_message shellcode into StartMenuExperienceHost.exe through the Havoc Demon agent",
+        "description": "Inject shellcode into StartMenuExperienceHost.exe through the Havoc Demon agent; the marker file must be created by the remote target process, not the beacon process",
         "commands": [
-          "shellcode inject x64 StartMenuExperienceHost.exe /home/dobin/repos/Mutagen-ICE/data/shellcodes/print_message.bin"
+          "shell powershell.exe -NoProfile -Command \"$procs = Get-Process StartMenuExperienceHost -ErrorAction SilentlyContinue; foreach ($p in $procs) { Remove-Item -LiteralPath (Join-Path $env:TEMP ($p.Id.ToString() + '.txt')) -Force -ErrorAction SilentlyContinue }; Write-Output 'INJECTION_CLEANUP_OK'\"",
+          "shellcode inject x64 StartMenuExperienceHost.exe /home/dobin/repos/Mutagen-ICE/data/shellcodes/create_temp_file.bin",
+          "shell powershell.exe -NoProfile -Command \"$p = Get-Process StartMenuExperienceHost -ErrorAction SilentlyContinue | Where-Object { Test-Path -LiteralPath (Join-Path $env:TEMP ($_.Id.ToString() + '.txt')) } | Select-Object -First 1; if ($p) { Write-Output ('TARGET_INJECTION_OK pid=' + $p.Id) } else { Write-Output 'TARGET_INJECTION_FAILED' }\""
         ],
-        "expect_contains": ["Successful injected shellcode"],
+        "expect_contains": ["Successful injected shellcode", "TARGET_INJECTION_OK"],
         "timeout_s": 30
       }
     ]

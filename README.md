@@ -126,7 +126,10 @@ After a successful `init` the project is also registered by `project_id`, so lat
 
 Once `run` finishes with a undetected file, you can test scenarios.
 Scenarios are commands sent to the C2 beacon after it connects back to the C2 server, to instruct it
-to perofrm post-exploitation instructions.
+to perofrm post-exploitation instructions. Scenario expectations are the functionality gate for
+scenario optimization: they should check the intended target-side effect, not just a success
+message, so an evasion cannot pass by skipping or redirecting the operation (e.g. injecting into
+the beacon process instead of the requested remote PID).
 
 If a scenario execution triggers EDR alerts, the `scenario` command reuses the
 same `Orchestrator` optimization loop as `run` (analyst -> implementer ->

@@ -310,8 +310,9 @@ class Orchestrator:
         log.info("implementer: applying hypothesis ...")
         summary = self.agent.run(
             cand_wt, cfg.implementer_agent,
-            "Implement exactly the attached hypothesis and nothing else. Keep the change minimal, "
-            "then summarise what you changed.",
+            "Implement exactly the attached hypothesis and nothing else. Preserve all existing "
+            "functionality, targets and observable side effects; make no change that skips, redirects "
+            "or fakes an operation. Keep the change minimal, then summarise what you changed.",
             impl_ctx,
         )
         db.update_experiment(exp_id, state="IMPLEMENTED", implementation=summary)

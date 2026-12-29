@@ -49,6 +49,7 @@ log = logging.getLogger("mutagen_ice")
 # take many minutes after the execution window has finished.
 DETONATION_HANG_GUARD_S = 3600
 DEFAULT_CALLBACK_TIMEOUT_S = 30.0
+PROGRESS_LOG_INTERVAL_S = 5.0
 
 
 class ScenarioError(RuntimeError):
@@ -95,6 +96,13 @@ def _truncate(text: str, limit: int = 8000) -> str:
     half = limit // 2
     omitted = len(text) - limit
     return f"{text[:half]}\n... [{omitted} chars omitted] ...\n{text[-half:]}"
+
+
+def _single_line_preview(text: str, limit: int = 200) -> str:
+    flat = " ".join(str(text).split())
+    if len(flat) <= limit:
+        return flat
+    return f"{flat[: limit - 3]}..."
 
 
 def _normalize_agent_response(response) -> tuple[bool, str, dict]:
@@ -162,6 +170,16 @@ class ScenarioRunner:
     def _callback_label(self) -> str:
         return str(getattr(self.client, "label", "C2 callback"))
 
+    @staticmethod
+    def _details_suffix(details: dict) -> str:
+        keys = ("job_id", "dispatched", "pid", "target", "verb")
+        parts = [
+            f"{key}={details[key]}"
+            for key in keys
+            if details.get(key) not in (None, "", False)
+        ]
+        return f" ({', '.join(parts)})" if parts else ""
+
     def _format_command(self, command: list[str], *, workdir: Path, commit: str, exe: str) -> list[str]:
         try:
             return [
@@ -191,8 +209,21 @@ class ScenarioRunner:
         steps: list[dict] = []
         full_outputs: list[str] = []
 
-        for command in scenario.commands:
+        total_commands = len(scenario.commands)
+        for command_index, command in enumerate(scenario.commands, 1):
             step = {"kind": "agent_command", "command": command, "ok": False}
+            log.info(
+                "scenario %s: sending command %d/%d to %s (timeout %gs, "
+                "wait_for_result=%s): %s",
+                scenario.name,
+                command_index,
+                total_commands,
+                callback_id or "?",
+                scenario.timeout_s,
+                scenario.wait_for_result,
+                _single_line_preview(command),
+            )
+            command_started = time.monotonic()
             try:
                 response = self.client.execute_command(
                     callback_id,
@@ -207,12 +238,45 @@ class ScenarioRunner:
                     "output": _truncate(output),
                     "details": details,
                 })
+                elapsed = time.monotonic() - command_started
+                if not scenario.wait_for_result or details.get("dispatched"):
+                    log.info(
+                        "scenario %s: command %d/%d dispatched in %.1fs%s",
+                        scenario.name,
+                        command_index,
+                        total_commands,
+                        elapsed,
+                        self._details_suffix(details),
+                    )
+                else:
+                    level = logging.INFO if ok else logging.WARNING
+                    log.log(
+                        level,
+                        "scenario %s: command %d/%d result received in %.1fs: "
+                        "ok=%s, %d char(s)%s%s",
+                        scenario.name,
+                        command_index,
+                        total_commands,
+                        elapsed,
+                        ok,
+                        len(output),
+                        self._details_suffix(details),
+                        f", output={_single_line_preview(output)!r}" if output else "",
+                    )
                 if not ok:
                     step["reason"] = (
                         f"agent command failed: "
                         f"{details.get('message') or details.get('error') or 'plugin reported failure'}"
                     )
             except (CallbackError, FunctionalityError, RuntimeError, OSError, TimeoutError) as e:
+                log.warning(
+                    "scenario %s: command %d/%d failed after %.1fs: %s",
+                    scenario.name,
+                    command_index,
+                    total_commands,
+                    time.monotonic() - command_started,
+                    e,
+                )
                 step["reason"] = f"agent command failed: {e}"
                 step["output"] = ""
                 full_outputs.append("")
@@ -285,7 +349,7 @@ class ScenarioRunner:
                 f"{self._callback_label()} snapshot failed: {e}"
             ) from e
         log.info(
-            "scenarios: %s has %d existing callback(s)",
+            "scenarios: %s connection OK: %d existing callback(s)",
             self._callback_label(), len(before_ids),
         )
 
@@ -295,12 +359,19 @@ class ScenarioRunner:
         log_path = out_dir / "detonation.log"
 
         log.info("scenarios: launching %s ...", commit[:10])
+        log.info("scenarios: detonation command: %s", format_command(cmd))
+        log.info("scenarios: artifacts: %s", out_dir)
         callback_info: dict | None = None
         results: list[ScenarioResult] = []
         launch_started = time.monotonic()
         deadline = launch_started + self.detonation_timeout_s
         callback_deadline = min(
             deadline, launch_started + self.callback_timeout_s
+        )
+        log.info(
+            "scenarios: waiting up to %gs for a new %s ...",
+            max(callback_deadline - launch_started, 0.0),
+            self._callback_label(),
         )
         with log_path.open("w", encoding="utf-8") as log_file:
             try:
@@ -362,6 +433,11 @@ class ScenarioRunner:
                     )
                     results.append(result)
 
+                log.info(
+                    "scenarios: all scenario command(s) finished; waiting for detonation "
+                    "result (artifact: %s)",
+                    raw,
+                )
                 detonation_error = self._wait_detonation(proc, log_path, raw, deadline)
                 detonation = self._parse_detonation(raw, log_path)
                 if detonation_error is None and isinstance(detonation, dict):
@@ -375,6 +451,8 @@ class ScenarioRunner:
                     detonation_error = (
                         f"detonation command output is not valid JSON (artifact: {raw})"
                     )
+                if detonation_error:
+                    log.warning("scenarios: detonation error: %s", detonation_error)
 
                 alerts: list[dict] = []
                 alert_count = 0
@@ -395,6 +473,12 @@ class ScenarioRunner:
                         detonation_error is None
                         and detonation.get("detected") is False
                         and not detected
+                    )
+                    log.info(
+                        "scenarios: detonation result: status=%s detected=%s alert_count=%d",
+                        detonation.get("status", "?"),
+                        detected,
+                        alert_count,
                     )
 
                 # Detection is only known after the detonation harness has
@@ -460,6 +544,8 @@ class ScenarioRunner:
     ) -> dict | None:
         """Wait for a callback while also noticing an early detonation failure."""
         poll = float(getattr(self.client, "poll_interval_s", 0.5))
+        started = time.monotonic()
+        next_progress = started + PROGRESS_LOG_INTERVAL_S
         while True:
             if proc.poll() is not None:
                 return None
@@ -467,16 +553,24 @@ class ScenarioRunner:
             if remaining <= 0:
                 return None
             step = min(max(poll, 0.05), 1.0, remaining)
-            started = time.monotonic()
+            call_started = time.monotonic()
             callback = self.client.wait_for_new_callback(before_ids, timeout_s=step)
             if callback is not None:
                 return callback
             # A plugin implementation may return early; avoid a busy loop.
-            spent = time.monotonic() - started
+            spent = time.monotonic() - call_started
             if spent < step:
                 remaining = deadline - time.monotonic()
                 if remaining > 0:
                     time.sleep(min(step - spent, remaining))
+            now = time.monotonic()
+            if now >= next_progress and deadline - now > 0:
+                log.info(
+                    "scenarios: still waiting for a new %s (%.0fs elapsed)",
+                    self._callback_label(),
+                    now - started,
+                )
+                next_progress = now + PROGRESS_LOG_INTERVAL_S
 
     def _finalize_artifact(self, log_path: Path, raw: Path) -> None:
         if log_path.exists():
@@ -511,19 +605,58 @@ class ScenarioRunner:
             except Exception:
                 pass
 
+    @staticmethod
+    def _log_tail_line(path: Path, limit: int = 200) -> str:
+        try:
+            with path.open("rb") as f:
+                f.seek(0, 2)
+                size = f.tell()
+                f.seek(max(size - 4096, 0))
+                text = f.read().decode("utf-8", errors="replace")
+        except OSError:
+            return ""
+        lines = [line.strip() for line in text.splitlines() if line.strip()]
+        return _single_line_preview(lines[-1], limit) if lines else ""
+
     def _wait_detonation(
         self, proc: subprocess.Popen, log_path: Path, raw: Path, deadline: float
     ) -> str | None:
-        remaining = max(deadline - time.monotonic(), 0.0)
-        try:
-            returncode = proc.wait(timeout=remaining)
-        except subprocess.TimeoutExpired:
-            self._stop_process(proc, graceful=True)
-            self._finalize_artifact(log_path, raw)
-            return (
-                f"detonation command timed out after {self.detonation_timeout_s}s "
-                f"(artifact: {raw})"
-            )
+        started = time.monotonic()
+        next_progress = started + PROGRESS_LOG_INTERVAL_S
+        while True:
+            if proc.poll() is not None:
+                returncode = proc.returncode
+                break
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                self._stop_process(proc, graceful=True)
+                self._finalize_artifact(log_path, raw)
+                return (
+                    f"detonation command timed out after {self.detonation_timeout_s}s "
+                    f"(artifact: {raw})"
+                )
+            try:
+                returncode = proc.wait(
+                    timeout=min(remaining, PROGRESS_LOG_INTERVAL_S)
+                )
+                break
+            except subprocess.TimeoutExpired:
+                now = time.monotonic()
+                if now >= next_progress:
+                    tail = self._log_tail_line(log_path)
+                    log.info(
+                        "scenarios: waiting for detonation to finish "
+                        "(%.0fs elapsed)%s",
+                        now - started,
+                        f": {tail}" if tail else "",
+                    )
+                    next_progress = now + PROGRESS_LOG_INTERVAL_S
+        elapsed = time.monotonic() - started
+        log.info(
+            "scenarios: detonation command finished with exit code %d after %.1fs",
+            returncode,
+            elapsed,
+        )
         self._finalize_artifact(log_path, raw)
         if returncode != 0:
             text = raw.read_text(encoding="utf-8", errors="replace") if raw.exists() else ""

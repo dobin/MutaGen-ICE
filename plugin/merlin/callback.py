@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import logging
 import os
 import re
 import shlex
@@ -58,6 +59,16 @@ EXECUTE_PE_ENDPOINT = "/rpc.Merlin/ExecutePE"
 PS_ENDPOINT = "/rpc.Merlin/PS"
 GET_ALL_JOBS_ENDPOINT = "/rpc.Merlin/GetAllJobs"
 DEFAULT_SPAWNTO = r"C:\Windows\System32\dllhost.exe"
+MERLIN_PROGRESS_LOG_INTERVAL_S = 5.0
+
+log = logging.getLogger("mutagen_ice")
+
+
+def _preview(text: Any, limit: int = 200) -> str:
+    flat = " ".join(str(text).split())
+    if len(flat) <= limit:
+        return flat
+    return f"{flat[: limit - 3]}..."
 
 
 @dataclass
@@ -698,10 +709,20 @@ class MerlinIntegration(CallbackIntegration):
         if not client_id:
             raise CallbackError("Merlin Register returned an empty client ID")
         self._client_id = client_id
+        log.info("Merlin: registered RPC listener client %s", client_id)
         return client_id
 
     def _wait_for_job(self, job_id: str, command: str, timeout_s: float) -> dict:
-        deadline = time.monotonic() + max(float(timeout_s), 0.05)
+        started = time.monotonic()
+        deadline = started + max(float(timeout_s), 0.05)
+        next_progress = started + MERLIN_PROGRESS_LOG_INTERVAL_S
+        last_status: str | None = None
+        log.info(
+            "Merlin: waiting up to %gs for job %s (%s) to complete",
+            timeout_s,
+            job_id,
+            _preview(command),
+        )
         while True:
             payload = grpc_unary(self.settings, GET_ALL_JOBS_ENDPOINT, b"")
             try:
@@ -711,7 +732,19 @@ class MerlinIntegration(CallbackIntegration):
             job = next((item for item in jobs if item.get("id") == job_id), None)
             if job is not None:
                 status = str(job.get("status", "")).lower()
+                if status != last_status:
+                    log.info(
+                        "Merlin: job %s status=%s",
+                        job_id,
+                        status or "unknown",
+                    )
+                    last_status = status
                 if status == "complete" or job.get("completed"):
+                    log.info(
+                        "Merlin: job %s completed after %.1fs",
+                        job_id,
+                        time.monotonic() - started,
+                    )
                     return job
                 if status == "canceled":
                     raise CallbackError(
@@ -723,6 +756,15 @@ class MerlinIntegration(CallbackIntegration):
                     f"Merlin job {job_id} for command {command!r} did not complete within "
                     f"{timeout_s:g}s"
                 )
+            now = time.monotonic()
+            if now >= next_progress:
+                log.info(
+                    "Merlin: still waiting for job %s (%.0fs elapsed, status=%s)",
+                    job_id,
+                    now - started,
+                    last_status or "not seen yet",
+                )
+                next_progress = now + MERLIN_PROGRESS_LOG_INTERVAL_S
             time.sleep(min(max(self.poll_interval_s, 0.05), remaining))
 
     def _listen_job_messages(
@@ -733,6 +775,7 @@ class MerlinIntegration(CallbackIntegration):
         timeout_s: float,
     ) -> tuple[dict, list[dict], str, str]:
         job = self._wait_for_job(job_id, command, timeout_s)
+        log.info("Merlin: collecting result messages for job %s", job_id)
         raw_messages = grpc_listen_messages(
             self.settings,
             client_id,
@@ -748,6 +791,14 @@ class MerlinIntegration(CallbackIntegration):
                     f"Merlin Listen returned invalid protobuf: {exc}"
                 ) from exc
         stdout, stderr = _extract_job_output(messages, job_id)
+        log.info(
+            "Merlin: collected %d message(s) for job %s "
+            "(stdout=%d char(s), stderr=%d char(s))",
+            len(messages),
+            job_id,
+            len(stdout),
+            len(stderr),
+        )
         return job, messages, stdout, stderr
 
     def _resolve_process_pid(
@@ -758,6 +809,11 @@ class MerlinIntegration(CallbackIntegration):
     ) -> int:
         client_id = self._client_id or self._register_client()
         command = f"ps {process_name}"
+        log.info(
+            "Merlin: resolving process %r to a PID on agent %s",
+            process_name,
+            callback_id,
+        )
         request = encode_pb_id(callback_id)
         try:
             response = decode_pb_message(grpc_unary(self.settings, PS_ENDPOINT, request))
@@ -793,7 +849,9 @@ class MerlinIntegration(CallbackIntegration):
             if str(entry.get("arch", "")).strip().lower() == "x64"
         ]
         candidates = x64 or exact
-        return int(candidates[0]["pid"])
+        pid = int(candidates[0]["pid"])
+        log.info("Merlin: resolved %r to PID %d", process_name, pid)
+        return pid
 
     def execute_command(
         self,
@@ -826,6 +884,13 @@ class MerlinIntegration(CallbackIntegration):
             arguments[2] = str(pid)
             details = {**details, "pid": pid}
         request = encode_agent_cmd(callback_id, arguments)
+        log.info(
+            "Merlin: dispatching command to agent %s via %s: %s%s",
+            callback_id,
+            endpoint,
+            _preview(command),
+            f" (pid={details['pid']})" if details.get("pid") else "",
+        )
         try:
             response = decode_pb_message(grpc_unary(self.settings, endpoint, request))
         except ProtoError as exc:
@@ -840,6 +905,11 @@ class MerlinIntegration(CallbackIntegration):
                 f"Merlin {endpoint} response did not contain a job ID: "
                 f"{response.get('message')!r}"
             )
+        log.info(
+            "Merlin: command accepted by server; job %s queued for agent %s",
+            job_id,
+            callback_id,
+        )
         base_details = {
             "job_id": job_id,
             "endpoint": endpoint,
@@ -847,6 +917,7 @@ class MerlinIntegration(CallbackIntegration):
             **details,
         }
         if not wait_for_result:
+            log.info("Merlin: job %s dispatched (not waiting for result)", job_id)
             return self.command_result(
                 True, command, output="", dispatched=True, **base_details
             )
@@ -855,6 +926,15 @@ class MerlinIntegration(CallbackIntegration):
             client_id, job_id, command, wait
         )
         ok = not stderr
+        log.info(
+            "Merlin: result received for job %s: ok=%s, stdout=%d char(s), "
+            "stderr=%d char(s)%s",
+            job_id,
+            ok,
+            len(stdout),
+            len(stderr),
+            f", output={_preview(stdout or stderr)!r}" if (stdout or stderr) else "",
+        )
         return self.command_result(
             ok,
             command,

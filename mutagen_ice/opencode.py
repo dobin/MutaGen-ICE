@@ -9,8 +9,8 @@ from pathlib import Path
 from .oracle import _last_json_object, _tail
 from .util import format_command
 
-REPO_ROOT = Path(__file__).resolve().parent.parent  # contains agents/
-AGENTS_DIR = REPO_ROOT / "agents"
+REPO_ROOT = Path(__file__).resolve().parent.parent  # contains data/prompts/
+PROMPTS_DIR = REPO_ROOT / "data" / "prompts"
 
 
 class AgentError(RuntimeError):
@@ -18,7 +18,7 @@ class AgentError(RuntimeError):
 
 
 def install_agents(work_dir: Path) -> Path:
-    """Copy agents/*.md into <work_dir>/.opencode/agents.
+    """Copy data/prompts/*.md into <work_dir>/.opencode/agents.
 
     OpenCode discovers project `.opencode` directories from the working
     directory up to the filesystem root, so every worktree under
@@ -27,7 +27,7 @@ def install_agents(work_dir: Path) -> Path:
     """
     target = work_dir / ".opencode" / "agents"
     target.mkdir(parents=True, exist_ok=True)
-    for src in AGENTS_DIR.glob("*.md"):
+    for src in PROMPTS_DIR.glob("*.md"):
         dst = target / src.name
         if not dst.exists() or dst.read_bytes() != src.read_bytes():
             shutil.copy2(src, dst)

@@ -279,7 +279,7 @@ def test_install_agents_into_work_dir(tmp_path):
     assert (target / "implementer.md").is_file()
     assert target.parent.name == ".opencode"
     # Installed agents are kept in sync with the repository copies.
-    source = Path(__file__).resolve().parent.parent / "agents" / "analyst.md"
+    source = Path(__file__).resolve().parent.parent / "data" / "prompts" / "analyst.md"
     installed = target / "analyst.md"
     assert installed.read_bytes() == source.read_bytes()
     installed.write_text("stale", encoding="utf-8")

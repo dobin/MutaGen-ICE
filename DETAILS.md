@@ -1,7 +1,7 @@
 
 # Details
 
-Nothing needs to be copied for the agents: `agents/*.md` stay in this repo. On each agent run MutaGen-ICE copies them to `<work_dir>/.opencode/agents/`, where `opencode` (started in a worktree below `<work_dir>`) discovers them. Agent runs use `opencode --standalone` (a private server per run) so config is always read fresh; the shared background service caches config per directory and would otherwise miss the agents after `<work_dir>` is deleted and recreated.
+Nothing needs to be copied for the agents: `data/prompts/*.md` stay in this repo. On each agent run MutaGen-ICE copies them to `<work_dir>/.opencode/agents/`, where `opencode` (started in a worktree below `<work_dir>`) discovers them. Agent runs use `opencode --standalone` (a private server per run) so config is always read fresh; the shared background service caches config per directory and would otherwise miss the agents after `<work_dir>` is deleted and recreated.
 
 ### C2 scenarios after `run`
 

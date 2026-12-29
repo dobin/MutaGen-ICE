@@ -246,7 +246,7 @@ class Orchestrator:
         # 2. Analysis
         context = {
             "baseline_commit": best,
-            "profile": baseline.metrics,
+            "detonation_result": baseline.metrics,
             "previous_experiments": db.history(cfg.project_id),
         }
         ctx_file = exp_dir / "analysis_context.json"
@@ -254,8 +254,9 @@ class Orchestrator:
         log.info("analyst: analysing baseline (%d previous experiment(s)) ...", len(context["previous_experiments"]))
         hypothesis = self.agent.run_json(
             base_wt, cfg.analyst_agent,
-            "Analyse the attached profile and previous experiments. Reply with ONE JSON object "
-            "following your agent instructions. Set \"no_optimization\": true if nothing is justified.",
+            "Analyse the attached EDR/AV detonation result and previous experiments. Reply with ONE JSON "
+            "object following your agent instructions. Set \"no_optimization\": true if no evasion is "
+            "justified.",
             ctx_file,
         )
 
@@ -284,7 +285,8 @@ class Orchestrator:
         cand_wt = self.git.checkout_worktree("build", best)
         impl_ctx = exp_dir / "implementation_context.json"
         impl_ctx.write_text(
-            json.dumps({"hypothesis": hypothesis, "profile": baseline.metrics}, indent=2), encoding="utf-8"
+            json.dumps({"hypothesis": hypothesis, "detonation_result": baseline.metrics}, indent=2),
+            encoding="utf-8",
         )
         log.info("implementer: applying hypothesis ...")
         summary = self.agent.run(

@@ -20,7 +20,7 @@ system working. Add tests in `tests/test_phase1.py` (or `test_phaseN.py`) with a
   `confidence`, `risks[]`, `falsification` (measurable "proves wrong" criterion), `no_optimization`/`reason`.
 - Replace `REQUIRED_HYPOTHESIS_KEYS` in `orchestrator.py` with `validate_hypothesis()`; on invalid output re-prompt the
   analyst once (feed validation errors back) before failing the experiment.
-- Update `agents/analyst.md` to emit the schema.
+- Update `data/prompts/analyst.md` to emit the schema.
 - Done: invalid/vague hypotheses are rejected or retried deterministically; unit tests cover validation.
 
 ### 2.2 Prediction vs. outcome tracking
@@ -39,13 +39,13 @@ system working. Add tests in `tests/test_phase1.py` (or `test_phaseN.py`) with a
 ### 2.4 MCP context gathering (optional, targeted)
 - Config: `mcp` section (servers list) rendered into an `opencode.json` that `OpenCodeDriver` points to via
   `OPENCODE_CONFIG_CONTENT` / `OPENCODE_CONFIG_DIR` (already used for agents).
-- Add a separate read-only `researcher` agent (`agents/researcher.md`) invoked only when the analyst returns
+- Add a separate read-only `researcher` agent (`data/prompts/researcher.md`) invoked only when the analyst returns
   `needs_context: ["<question>", ...]` (e.g. 3rd-party library behaviour). Researcher output is stored as an
   artifact and fed back to a second analyst pass. Mark as information only, never evidence of detection.
 - Done: with no MCP configured nothing changes; with it, researcher notes appear in the analyst context.
 
 ### 2.5 Independent reviewer agent
-- `agents/reviewer.md` (read-only). After implementation and before build, run reviewer with hypothesis + diff;
+- `data/prompts/reviewer.md` (read-only). After implementation and before build, run reviewer with hypothesis + diff;
   it returns `{matches_hypothesis, scope_creep, concerns[]}`.
 - Policy (deterministic, config `review.mode`: `off|warn|block`): `block` rejects experiments where
   `matches_hypothesis` is false or `scope_creep` is true (one retry of the implementer with the feedback).

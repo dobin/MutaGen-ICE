@@ -153,6 +153,10 @@ def test_oracle_backend_detonatecmd_builds_commands():
     }
     backend = oracle_backend(env)
     assert backend.name == "detonatecmd"
+    assert backend.describe() == (
+        "oracle backend: detonatecmd script=/opt/detonatecmd.py "
+        "server=http://detonator:8000 profile=mde"
+    )
     assert default_oracle_command(env) == [
         "python3", "/opt/detonatecmd.py",
         "--url", "http://detonator:8000", "--profile", "mde",

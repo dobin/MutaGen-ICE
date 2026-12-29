@@ -4,7 +4,13 @@ import json
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .env import default_oracle_command, expand_env, load_env, oracle_backend
+from .env import (
+    OracleBackend,
+    default_oracle_command,
+    expand_env,
+    load_env,
+    oracle_backend,
+)
 
 # Functionality checks strip cloud-absorber waiting, so their harness is
 # bounded by runtime_s plus a fixed startup/upload margin. Scenario runs wait
@@ -85,6 +91,7 @@ class Config:
     repo_path: Path
     work_dir: Path
     oracle_command: list[str]
+    oracle_backend: OracleBackend | None = None
     oracle_runtime_s: int = DEFAULT_ORACLE_RUNTIME_S
     build_command: list[str] | None = None
     test_command: list[str] | None = None
@@ -543,6 +550,7 @@ def load_config(path: str | Path) -> Config:
         repo_path=repo,
         work_dir=work,
         source_path=source,
+        oracle_backend=backend,
         oracle_runtime_s=oracle_runtime_s,
         functionality_check=functionality_check,
         c2_scenarios=c2_scenarios,

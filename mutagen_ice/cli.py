@@ -8,6 +8,7 @@ from pathlib import Path
 
 from .config import load_config, register_project, resolve_config_path
 from .db import Database
+from .env import describe_oracle_command
 from .gitmgr import GitManager
 from .opencode import OpenCodeDriver
 from .oracle import CommandOracle
@@ -212,6 +213,12 @@ def main(argv: list[str] | None = None) -> int:
     agent = OpenCodeDriver(
         cfg.agent_timeout_s, cfg.opencode_model, work_dir=cfg.work_dir, artifacts_dir=cfg.artifacts_dir
     )
+    backend_line = (
+        cfg.oracle_backend.describe()
+        if cfg.oracle_backend is not None
+        else describe_oracle_command(cfg.oracle_command)
+    )
+    print(backend_line, flush=True)
     try:
         best = Orchestrator(cfg, db, git, oracle, agent).run(args.iterations)
     except RunAborted:

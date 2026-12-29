@@ -78,6 +78,45 @@ def test_cli_scenario_requires_completed_run(tmp_path, capsys):
     assert "Traceback" not in captured.err
 
 
+def test_cli_run_prints_backend_from_env(tmp_path, monkeypatch, capsys):
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        "MUTAGEN_ORACLE_BACKEND=detonatecmd\n"
+        "DETONATE_CMD=/opt/detonatecmd.py\n"
+        "DETONATOR_URL=http://detonator:8000\n"
+        "DETONATOR_PROFILE=mde\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("MUTAGEN_ENV_FILE", str(env_file))
+    cfg_path, _repo, _work = _write_config(tmp_path)
+    cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+    cfg.pop("oracle_command")
+    cfg_path.write_text(json.dumps(cfg), encoding="utf-8")
+    monkeypatch.setattr("mutagen_ice.cli.Orchestrator.run", lambda self, _n=None: "b" * 40)
+
+    assert main(["run", str(cfg_path)]) == 0
+    assert (
+        "oracle backend: detonatecmd script=/opt/detonatecmd.py "
+        "server=http://detonator:8000 profile=mde"
+    ) in capsys.readouterr().out
+
+
+def test_cli_run_prints_backend_from_explicit_command(tmp_path, monkeypatch, capsys):
+    cfg_path, _repo, _work = _write_config(tmp_path, {
+        "oracle_command": [
+            "python3", "/opt/detonate.py", "--file", "{exe}",
+            "--server", "http://windev.lan:8080", "--json",
+        ],
+    })
+    monkeypatch.setattr("mutagen_ice.cli.Orchestrator.run", lambda self, _n=None: "b" * 40)
+
+    assert main(["run", str(cfg_path)]) == 0
+    assert (
+        "oracle backend: detonate script=/opt/detonate.py "
+        "server=http://windev.lan:8080"
+    ) in capsys.readouterr().out
+
+
 def test_cli_reset_requires_confirmation_and_removes_state(tmp_path, monkeypatch, capsys):
     cfg_path, _repo, work = _write_config(tmp_path)
     artifacts = work / "artifacts"

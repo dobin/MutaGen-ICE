@@ -172,6 +172,12 @@ class DetonateAgentBackend:
     ) -> list[str]:
         return self.functionality_command(droppath, runtime_s)
 
+    def describe(self) -> str:
+        return (
+            f"oracle backend: {self.name} "
+            f"script={self.script} server={self.server}"
+        )
+
 
 @dataclass(frozen=True)
 class DetonatorApiBackend:
@@ -214,6 +220,12 @@ class DetonatorApiBackend:
     ) -> list[str]:
         return _with_run_options(
             self._command(wait_absorber=True), droppath, runtime_s
+        )
+
+    def describe(self) -> str:
+        return (
+            f"oracle backend: {self.name} "
+            f"script={self.script} server={self.url} profile={self.profile}"
         )
 
 
@@ -286,3 +298,35 @@ def default_oracle_command(
     A plugin config can still set its own ``oracle_command`` to override this.
     """
     return oracle_backend(env).oracle_command(runtime_s=runtime_s)
+
+
+def describe_oracle_command(command: list[str]) -> str:
+    """Summarize an explicit oracle command (script, server/url, profile)."""
+    if not command:
+        return "oracle command: <empty>"
+    script = command[0]
+    rest = list(command[1:])
+    if Path(script).name.lower().startswith("python") and rest:
+        script = rest.pop(0)
+
+    def option(*names: str) -> str | None:
+        for index, arg in enumerate(rest[:-1]):
+            if arg in names:
+                return rest[index + 1]
+        return None
+
+    name = (
+        "detonatecmd"
+        if Path(script).name.lower().startswith("detonatecmd")
+        else "detonate"
+        if Path(script).name.lower().startswith("detonate")
+        else "custom"
+    )
+    parts = [f"oracle backend: {name}", f"script={script}"]
+    server = option("--server", "--url")
+    if server is not None:
+        parts.append(f"server={server}")
+    profile = option("--profile")
+    if profile is not None:
+        parts.append(f"profile={profile}")
+    return " ".join(parts)

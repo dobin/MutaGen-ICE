@@ -200,7 +200,7 @@ See [plugin/](https://github.com/dobin/MutaGen-ICE/tree/master/plugin)
 | `run <project-or-config> [--iterations N] [--table]` | Run the optimization loop. `--table` prints an experiment overview when it finishes. |
 | `scenario <project-or-config> [--scenario NAME]` | Run configured C2 scenarios against the last completed `run` result, optimizing detected scenarios until undetected; prints concise command status and DetonatorAgent detection/alerts. |
 | `history <project-or-config> [--table]` | Print experiment records as JSON lines, or use `--table` for a readable overview. |
-| `report <project-or-config> [-o file.md]` | Write a Markdown report of all experiment phases, C2 scenario runs and their bypass attempts; by default, writes to `<work_dir>/history.md`. Alias: `export`. |
+| `report <project-or-config> [-o file.md]` | Write a Markdown report of all experiment phases, successful C2 scenario runs and their bypass attempts; by default, writes to `<work_dir>/history.md`. |
 | `reset <project-or-config> [-y]` | Remove the experiment database, artifacts, worktrees, and candidate refs while keeping the registered project and imported working copy. |
 | `scenario-reset <project-or-config> [-y]` | Remove C2 scenario runs/results, `scenario-run-*` artifacts and the `scenarios` worktree while keeping experiments, snapshots and the project. Alias: `reset-scenario`. |
 | `delete <project-or-config> [-y]` | Delete the project registration and work directory. The original `source_path` is not touched. |

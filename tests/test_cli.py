@@ -50,12 +50,6 @@ def test_cli_report_and_history_commands(tmp_path, capsys):
     assert "changed source" in markdown
     capsys.readouterr()
 
-    # Old command name remains a backwards-compatible alias.
-    out_file2 = tmp_path / "history2.md"
-    assert main(["export", str(cfg_path), "-o", str(out_file2)]) == 0
-    assert out_file2.is_file()
-    capsys.readouterr()
-
     assert main(["history", str(cfg_path), "--table"]) == 0
     table = capsys.readouterr().out
     assert "ACCEPTED" in table

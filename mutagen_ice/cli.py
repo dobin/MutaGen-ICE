@@ -49,7 +49,6 @@ def main(argv: list[str] | None = None) -> int:
     h.add_argument("--table", action="store_true", help="print an overview table instead of JSON lines")
     e = sub.add_parser(
         "report",
-        aliases=["export"],
         help="write a Markdown report of run experiments, C2 scenarios and bypasses",
     )
     e.add_argument("config")
@@ -195,7 +194,7 @@ def main(argv: list[str] | None = None) -> int:
                 print(json.dumps(dict(row)))
         return 0
 
-    if args.cmd in ("report", "export"):
+    if args.cmd == "report":
         experiments = db.experiment_records(cfg.project_id)
         runs = {exp["id"]: db.oracle_runs(exp["id"]) for exp in experiments}
         scenario_runs = []

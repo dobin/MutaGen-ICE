@@ -1030,14 +1030,14 @@ def test_coordinator_records_callback_snapshot_failure_as_error(tmp_path, monkey
     db.close()
 
 
-def test_format_experiments_markdown_includes_scenario_runs():
+def test_format_experiments_markdown_includes_only_passed_scenario_runs():
     from mutagen_ice.report import format_experiments_markdown
 
     db = Database(":memory:")
     db.ensure_project("p", "/repo", "a" * 40)
     sid = db.record_run_snapshot("p", "a" * 40, {})
-    run_id = db.create_scenario_run("p", sid, "a" * 40)
-    result = {
+    failed_id = db.create_scenario_run("p", sid, "a" * 40)
+    failed_result = {
         "name": "local_program_execution",
         "ok": False,
         "reason": "commands succeeded, but EDR detected the execution: detected=True, 1 alert(s): Backdoor:Win64/Test",
@@ -1061,40 +1061,90 @@ def test_format_experiments_markdown_includes_scenario_runs():
         "raw_path": "/tmp/scenario-01.json",
     }
     db.record_scenario_result(
-        run_id, "local_program_execution", 0, "failed", result["reason"], result, 5.5
+        failed_id, "local_program_execution", 0, "failed", failed_result["reason"],
+        failed_result, 5.5,
     )
-    summary = {
-        "scenario_run_id": run_id,
+    failed_summary = {
+        "scenario_run_id": failed_id,
         "snapshot_id": sid,
         "commit": "a" * 40,
         "status": "failed",
         "ok": False,
         "detected": True,
         "undetected": False,
-        "alerts": result["alerts"],
+        "alerts": failed_result["alerts"],
         "alert_count": 1,
         "detonation": {
             "status": "ok",
             "executionStarted": True,
             "detected": True,
-            "alerts": result["alerts"],
+            "alerts": failed_result["alerts"],
             "alert_count": 1,
         },
-        "scenarios": [result],
+        "scenarios": [failed_result],
         "error": "EDR detected the scenario execution: detected=True, 1 alert(s): Backdoor:Win64/Test",
     }
-    db.finish_scenario_run(run_id, "failed", summary)
+    db.finish_scenario_run(failed_id, "failed", failed_summary)
+
+    passed_id = db.create_scenario_run("p", sid, "a" * 40)
+    passed_result = {
+        "name": "local_program_execution",
+        "ok": True,
+        "reason": "passed",
+        "execution_ok": True,
+        "execution_reason": "passed",
+        "detected": False,
+        "undetected": True,
+        "alerts": [],
+        "alert_count": 0,
+        "steps": [
+            {
+                "kind": "agent_command",
+                "command": "shell whoami",
+                "ok": True,
+                "output": "user",
+                "details": {"output": "user"},
+            }
+        ],
+        "duration_s": 2.5,
+        "callback_id": "agent-2",
+        "raw_path": "/tmp/scenario-02.json",
+    }
+    db.record_scenario_result(
+        passed_id, "local_program_execution", 0, "passed", "passed", passed_result, 2.5
+    )
+    passed_summary = {
+        "scenario_run_id": passed_id,
+        "snapshot_id": sid,
+        "commit": "a" * 40,
+        "status": "passed",
+        "ok": True,
+        "detected": False,
+        "undetected": True,
+        "alerts": [],
+        "alert_count": 0,
+        "detonation": {
+            "status": "ok",
+            "executionStarted": True,
+            "detected": False,
+            "alerts": [],
+            "alert_count": 0,
+        },
+        "scenarios": [passed_result],
+    }
+    db.finish_scenario_run(passed_id, "passed", passed_summary)
+
     runs = db.scenario_runs("p")
     md = format_experiments_markdown(
         "p", db.project("p"), [], {}, scenario_runs=runs
     )
     assert "## C2 scenario runs" in md
-    assert f"### Scenario run {run_id} — failed" in md
-    assert "detected=True, 1 alert(s)" in md
-    assert "Backdoor:Win64/Test" in md
-    assert "#### Scenario: local_program_execution — FAIL" in md
-    assert "shell tasklist.exe" in md
-    assert "Image Name PID" not in md
+    assert f"### Scenario run {failed_id} — failed" not in md
+    assert "Backdoor:Win64/Test" not in md
+    assert "shell tasklist.exe" not in md
+    assert f"### Scenario run {passed_id} — passed" in md
+    assert "#### Scenario: local_program_execution — PASS" in md
+    assert "shell whoami" in md
     assert "Commands executed:** True" in md
     db.close()
 

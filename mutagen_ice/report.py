@@ -582,12 +582,32 @@ def _scenario_experiment_links(
     return links
 
 
+def _scenario_run_scenarios(run: dict) -> list[dict]:
+    summary = _load(run.get("summary"))
+    if not isinstance(summary, dict):
+        summary = {}
+    scenarios = summary.get("scenarios")
+    if not scenarios:
+        scenarios = run.get("results") or []
+    results = []
+    for result in scenarios:
+        result = _load(result)
+        if isinstance(result, dict) and result.get("ok"):
+            results.append(result)
+    return results
+
+
+def _reportable_scenario_runs(scenario_runs: Sequence[dict]) -> list[dict]:
+    return [run for run in scenario_runs if _scenario_run_scenarios(run)]
+
+
 def format_scenarios_markdown(
     scenario_runs: Sequence[dict],
     experiments: Sequence[dict] = (),
     oracle_runs: dict[int, list[dict]] | None = None,
 ) -> str:
     """Human-readable Markdown report of recorded C2 scenario runs."""
+    scenario_runs = _reportable_scenario_runs(scenario_runs)
     if not scenario_runs:
         return ""
     oracle_runs = oracle_runs or {}
@@ -635,10 +655,7 @@ def format_scenarios_markdown(
             lines.extend(["#### Bypass attempts", ""])
             lines.extend(_overview_table_lines(linked))
             lines.append("")
-        scenarios = summary.get("scenarios")
-        if not scenarios:
-            scenarios = run.get("results") or []
-        for result in scenarios:
+        for result in _scenario_run_scenarios(run):
             lines.extend(_render_scenario_result(result))
         for exp in linked:
             runs = oracle_runs.get(exp.get("id"))
@@ -669,7 +686,7 @@ def format_experiments_markdown(
             lines.append(f"- **Last updated:** {project['updated_at']}")
         lines.append("")
 
-    links = _scenario_experiment_links(scenario_runs, experiments)
+    links = _scenario_experiment_links(_reportable_scenario_runs(scenario_runs), experiments)
     scenario_experiment_ids = {
         str(exp.get("id"))
         for linked in links.values()

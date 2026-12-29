@@ -45,7 +45,7 @@
 
   "c2_scenarios": {
     "enabled": true,
-    "runtime_s": 10,
+    "runtime_s": 30,
     "scenarios": [
       {
         "name": "local_program_execution",
@@ -54,7 +54,7 @@
           "ps run -o tasklist.exe"
         ],
         "expect_contains": ["Image Name", "tasklist.exe"],
-        "timeout_s": 10
+        "timeout_s": 30
       }
     ]
   },

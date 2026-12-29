@@ -31,7 +31,7 @@ own work.
 | Database | `db.py` | SQLite history: projects, experiments, oracle runs. |
 | Threat intel | `threat_intel.py` | Enriches alerts with YARA rules from the defendersearch DB. |
 | Setup | `setup.py` | `init`: copy sources, init git, verify build/exe/tests. |
-| CLI | `cli.py` | `init` / `run` / `history` / `export` / `delete` / `reset`. |
+| CLI | `cli.py` | `init` / `run` / `scenario` / `history` / `report` / `delete` / `reset`. |
 
 ## The loop
 

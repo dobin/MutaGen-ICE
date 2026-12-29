@@ -1085,6 +1085,64 @@ def test_format_experiments_markdown_includes_scenario_runs():
     db.close()
 
 
+def test_report_includes_scenario_bypass_table_and_experiment_details():
+    from mutagen_ice.report import format_experiments_markdown
+
+    db = Database(":memory:")
+    db.ensure_project("p", "/repo", "a" * 40)
+    sid = db.record_run_snapshot("p", "a" * 40, {})
+    run_id = db.create_scenario_run("p", sid, "a" * 40)
+    exp_id = db.create_experiment("p", 1, "a" * 40)
+    db.update_experiment(
+        exp_id,
+        state="ACCEPTED",
+        decision="accepted",
+        decision_reason="alerts changed (1 -> 0)",
+        exploration_result={"detected": True, "alerts": [{"title": "Injected code"}]},
+        hypothesis={
+            "detection_trigger": "injection API",
+            "hypothesis": "use indirect syscalls for injection",
+            "proposed_change": "swap injection implementation",
+        },
+        implementation="Switched to indirect syscalls.",
+        verification_result={
+            "comparison": {"accepted": True, "reason": "alerts changed (1 -> 0)"},
+            "candidate": {"detected": False, "alerts": []},
+        },
+        candidate_commit="b" * 40,
+    )
+    db.record_scenario_result(
+        run_id, "shellcode_injection", 0, "passed", "passed",
+        {"name": "shellcode_injection", "ok": True, "reason": "passed", "steps": []}, 1.0,
+    )
+    summary = {
+        "scenario_run_id": run_id,
+        "snapshot_id": sid,
+        "seed_commit": "a" * 40,
+        "commit": "b" * 40,
+        "status": "passed",
+        "ok": True,
+        "detected": False,
+        "experiment_ids": [exp_id],
+        "detonation": {"detected": False, "alerts": [], "status": "ok"},
+        "scenarios": [{"name": "shellcode_injection", "ok": True, "reason": "passed", "steps": []}],
+    }
+    db.finish_scenario_run(run_id, "passed", summary, commit_sha="b" * 40)
+    experiments = db.experiment_records("p")
+    runs = {exp["id"]: db.oracle_runs(exp["id"]) for exp in experiments}
+    md = format_experiments_markdown(
+        "p", db.project("p"), experiments, runs, scenario_runs=db.scenario_runs("p")
+    )
+    # Scenario-linked experiments are grouped under the scenario run, not the initial run.
+    assert "No experiments recorded yet." in md
+    assert "#### Bypass attempts" in md
+    assert "| 1 | Injected code | injection API | use indirect syscalls for injection | alerts changed (1 -> 0) |" in md
+    assert "use indirect syscalls for injection" in md
+    assert "Switched to indirect syscalls." in md
+    assert "#### Experiment 1 — ACCEPTED" in md
+    db.close()
+
+
 class _ScenarioOptAgent:
     def __init__(self):
         self.hypotheses = []
@@ -1170,6 +1228,7 @@ def test_coordinator_optimizes_detected_scenario_until_undetected(tmp_path, monk
     assert summary["scenarios"][0]["ok"] is True
     experiments = db.experiment_records("p")
     assert len(experiments) == 1
+    assert summary["experiment_ids"] == [experiments[0]["id"]]
     assert experiments[0]["decision"] == "accepted"
     attempt_hypothesis = json.loads(experiments[0]["hypothesis"])
     assert attempt_hypothesis["hypothesis"] == "use a stealthier injection technique"
@@ -1190,3 +1249,4 @@ def test_coordinator_optimizes_detected_scenario_until_undetected(tmp_path, monk
     assert (cfg.artifacts_dir / "scenario-run-0001" / "iteration-0001" / "detonation.txt").is_file()
     assert any(r.endswith("/experiment-0001") for r in g.mutagen_refs())
     db.close()
+

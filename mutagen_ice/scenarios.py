@@ -826,6 +826,7 @@ def run_scenarios(
 
         best_commit = seed_commit
         best_summary = runner_summary
+        experiment_ids: list[int] = []
         if runner_summary.get("detected"):
             from .orchestrator import Orchestrator
 
@@ -847,6 +848,9 @@ def run_scenarios(
                 runner, scenarios, inv_dir, {seed_commit: runner_summary}
             )
             scenario_cfg = replace(effective, functionality_check=None)
+            before_ids = {
+                row["id"] for row in db.experiment_records(cfg.project_id)
+            }
             best_commit = Orchestrator(
                 scenario_cfg,
                 db,
@@ -866,6 +870,11 @@ def run_scenarios(
                 baseline=_scenario_oracle_result(seed_commit, runner_summary),
             )
             best_summary = oracle.summaries.get(best_commit, runner_summary)
+            experiment_ids = [
+                row["id"]
+                for row in db.experiment_records(cfg.project_id)
+                if row["id"] not in before_ids
+            ]
 
         summary = {
             **best_summary,
@@ -874,6 +883,7 @@ def run_scenarios(
             "seed_commit": seed_commit,
             "commit": best_commit,
             "optimized": best_commit != seed_commit,
+            "experiment_ids": experiment_ids,
         }
         status = "passed" if summary.get("ok") and summary.get("failed", 0) == 0 else "failed"
         summary["status"] = status

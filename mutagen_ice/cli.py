@@ -47,7 +47,11 @@ def main(argv: list[str] | None = None) -> int:
     h = sub.add_parser("history", help="print experiment history")
     h.add_argument("config")
     h.add_argument("--table", action="store_true", help="print an overview table instead of JSON lines")
-    e = sub.add_parser("export", help="export experiment phases to a Markdown file")
+    e = sub.add_parser(
+        "report",
+        aliases=["export"],
+        help="write a Markdown report of run experiments, C2 scenarios and bypasses",
+    )
     e.add_argument("config")
     e.add_argument(
         "-o", "--output", help="output Markdown file (default: <work_dir>/history.md)"
@@ -191,7 +195,7 @@ def main(argv: list[str] | None = None) -> int:
                 print(json.dumps(dict(row)))
         return 0
 
-    if args.cmd == "export":
+    if args.cmd in ("report", "export"):
         experiments = db.experiment_records(cfg.project_id)
         runs = {exp["id"]: db.oracle_runs(exp["id"]) for exp in experiments}
         scenario_runs = []

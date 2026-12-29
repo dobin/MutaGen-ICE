@@ -151,7 +151,7 @@ class Database:
         return [dict(r) for r in rows]
 
     def experiment_records(self, project_id: str) -> list[dict]:
-        """All columns of every experiment of a project, oldest first, for exports."""
+        """All columns of every experiment of a project, oldest first, for reports."""
         rows = self.conn.execute(
             "SELECT * FROM experiments WHERE project_id=? ORDER BY id", (project_id,)
         ).fetchall()

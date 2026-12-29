@@ -22,7 +22,7 @@ def _write_config(tmp_path, extra=None):
     return path, repo, work
 
 
-def test_cli_export_and_history_commands(tmp_path, capsys):
+def test_cli_report_and_history_commands(tmp_path, capsys):
     cfg_path, repo, work = _write_config(tmp_path)
     db = Database(work / "experiments.db")
     db.ensure_project("p", str(repo), "a" * 40)
@@ -43,11 +43,17 @@ def test_cli_export_and_history_commands(tmp_path, capsys):
     db.close()
 
     out_file = tmp_path / "history.md"
-    assert main(["export", str(cfg_path), "-o", str(out_file)]) == 0
+    assert main(["report", str(cfg_path), "-o", str(out_file)]) == 0
     markdown = out_file.read_text(encoding="utf-8")
     assert "# Mutagen-ICE experiment history: p" in markdown
     assert "Bad" in markdown
     assert "changed source" in markdown
+    capsys.readouterr()
+
+    # Old command name remains a backwards-compatible alias.
+    out_file2 = tmp_path / "history2.md"
+    assert main(["export", str(cfg_path), "-o", str(out_file2)]) == 0
+    assert out_file2.is_file()
     capsys.readouterr()
 
     assert main(["history", str(cfg_path), "--table"]) == 0

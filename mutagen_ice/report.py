@@ -451,12 +451,149 @@ def _render_scenario_result(result: Any) -> list[str]:
     return lines
 
 
-def format_scenarios_markdown(scenario_runs: Sequence[dict]) -> str:
+def _overview_table_lines(experiments: Sequence[dict]) -> list[str]:
+    lines = [
+        "| Iter | Defender detection string | Trigger | Hypothesis | Reason |",
+        "| --- | --- | --- | --- | --- |",
+    ]
+    for exp in experiments:
+        lines.append(
+            "| "
+            + " | ".join(
+                [
+                    _md_cell(exp.get("iteration")),
+                    _md_cell(detection_string(exp.get("exploration_result"))),
+                    _md_cell(_detection_trigger_cell(exp)),
+                    _md_cell(_hypothesis_cell(exp)),
+                    _md_cell(exp.get("decision_reason") or "-"),
+                ]
+            )
+            + " |"
+        )
+    return lines
+
+
+def _render_experiment_details(
+    exp: dict, runs: Sequence[dict] | None = None, *, level: int = 2
+) -> list[str]:
+    heading = "#" * level
+    phase = "#" * (level + 1)
+    decision = str(exp.get("decision") or exp.get("state") or "pending").upper()
+    lines = [f"{heading} Experiment {exp.get('iteration')} — {decision}", ""]
+    lines.append(f"- **Created:** {exp.get('created_at') or '-'}")
+    lines.append(f"- **State:** {exp.get('state') or '-'}")
+    lines.append(f"- **Base commit:** `{exp.get('base_commit') or '-'}`")
+    lines.append(f"- **Candidate commit:** `{exp.get('candidate_commit') or '-'}`")
+    lines.append(f"- **Decision:** {exp.get('decision') or '-'}")
+    lines.append(f"- **Decision reason:** {_one_line(exp.get('decision_reason') or '-')}")
+    lines.append("")
+
+    lines.extend([f"{phase} Phase 1 — Exploration (baseline detection)", ""])
+    if exp.get("exploration_result"):
+        lines.extend(_render_metrics(exp.get("exploration_result")))
+    else:
+        lines.append("No baseline result recorded.")
+    lines.append("")
+
+    lines.extend([f"{phase} Phase 2 — Analysis (hypothesis)", ""])
+    lines.extend(_render_hypothesis(exp.get("hypothesis")))
+    lines.append("")
+
+    lines.extend([f"{phase} Phase 3 — Implementation", ""])
+    implementation = str(exp.get("implementation") or "").strip()
+    if implementation:
+        lines.append(implementation)
+    else:
+        lines.append("No implementation recorded.")
+    patch_lines = _render_patch(exp.get("patch_reference"))
+    if patch_lines:
+        lines.append("")
+        lines.extend(patch_lines)
+    lines.append("")
+
+    lines.extend([f"{phase} Phase 4 — Build, functionality and verification", ""])
+    verification = _load(exp.get("verification_result"))
+    functionality = _load(exp.get("functionality_result"))
+    if isinstance(functionality, dict) and functionality:
+        for side in ("baseline", "candidate"):
+            if functionality.get(side):
+                lines.extend([f"**{side.capitalize()} functionality check:**", ""])
+                lines.extend(_render_functionality(functionality[side]))
+                lines.append("")
+    if isinstance(verification, dict):
+        if verification.get("comparison"):
+            comp = verification["comparison"]
+            accepted = comp.get("accepted")
+            lines.append(
+                f"- **Comparison:** {'accepted' if accepted else 'rejected'} — "
+                f"{_one_line(comp.get('reason') or '-')}"
+            )
+        candidate_func = verification.get("functionality")
+        if candidate_func:
+            lines.extend(["", "**Candidate functionality check:**", ""])
+            lines.extend(_render_functionality(candidate_func))
+        if verification.get("build_output"):
+            lines.extend(["", "**Build failed:**", ""])
+            lines.extend(_fenced(verification["build_output"], "text"))
+        if verification.get("test_output"):
+            lines.extend(["", "**Tests failed:**", ""])
+            lines.extend(_fenced(verification["test_output"], "text"))
+        if verification.get("candidate") is not None:
+            lines.extend(["", "**Candidate detection:**", ""])
+            lines.extend(_render_metrics(verification.get("candidate")))
+    else:
+        lines.append("No verification recorded.")
+    lines.append("")
+
+    lines.extend([f"{phase} Phase 5 — Decision", ""])
+    lines.append(f"- **Final state:** {exp.get('state') or '-'}")
+    lines.append(f"- **Decision:** {exp.get('decision') or '-'}")
+    lines.append(f"- **Reason:** {_one_line(exp.get('decision_reason') or '-')}")
+    lines.append("")
+
+    if runs:
+        lines.extend(_render_oracle_runs(runs))
+        lines.append("")
+    return lines
+
+
+def _scenario_experiment_links(
+    scenario_runs: Sequence[dict], experiments: Sequence[dict]
+) -> dict[int, list[dict]]:
+    """Map each scenario run to the optimization experiments it recorded."""
+    by_id = {str(exp.get("id")): exp for exp in experiments if exp.get("id") is not None}
+    assigned: set[str] = set()
+    links: dict[int, list[dict]] = {}
+    for index, run in enumerate(scenario_runs):
+        summary = _load(run.get("summary"))
+        if not isinstance(summary, dict):
+            summary = {}
+        raw_ids = summary.get("experiment_ids")
+        if raw_ids is None:
+            raw_ids = run.get("experiment_ids") or []
+        linked = []
+        for exp_id in raw_ids:
+            key = str(exp_id)
+            exp = by_id.get(key)
+            if exp is not None and key not in assigned:
+                linked.append(exp)
+                assigned.add(key)
+        links[index] = linked
+    return links
+
+
+def format_scenarios_markdown(
+    scenario_runs: Sequence[dict],
+    experiments: Sequence[dict] = (),
+    oracle_runs: dict[int, list[dict]] | None = None,
+) -> str:
     """Human-readable Markdown report of recorded C2 scenario runs."""
     if not scenario_runs:
         return ""
+    oracle_runs = oracle_runs or {}
+    links = _scenario_experiment_links(scenario_runs, experiments)
     lines = ["## C2 scenario runs", ""]
-    for run in scenario_runs:
+    for run_index, run in enumerate(scenario_runs):
         summary = _load(run.get("summary"))
         if not isinstance(summary, dict):
             summary = {}
@@ -466,6 +603,8 @@ def format_scenarios_markdown(scenario_runs: Sequence[dict]) -> str:
         commit = run.get("commit_sha") or summary.get("commit")
         if commit:
             lines.append(f"- **Commit:** `{commit}`")
+        if summary.get("seed_commit") and summary.get("seed_commit") != commit:
+            lines.append(f"- **Seed commit:** `{summary['seed_commit']}`")
         if run.get("run_snapshot_id") is not None or summary.get("snapshot_id") is not None:
             lines.append(
                 f"- **Snapshot:** {run.get('run_snapshot_id', summary.get('snapshot_id'))}"
@@ -491,11 +630,19 @@ def format_scenarios_markdown(scenario_runs: Sequence[dict]) -> str:
             lines.extend(["**Detonation metrics:**", ""])
             lines.extend(_render_metrics(detonation))
             lines.append("")
+        linked = links.get(run_index, [])
+        if linked:
+            lines.extend(["#### Bypass attempts", ""])
+            lines.extend(_overview_table_lines(linked))
+            lines.append("")
         scenarios = summary.get("scenarios")
         if not scenarios:
             scenarios = run.get("results") or []
         for result in scenarios:
             lines.extend(_render_scenario_result(result))
+        for exp in linked:
+            runs = oracle_runs.get(exp.get("id"))
+            lines.extend(_render_experiment_details(exp, runs, level=4))
     return "\n".join(lines).rstrip() + "\n"
 
 
@@ -522,120 +669,30 @@ def format_experiments_markdown(
             lines.append(f"- **Last updated:** {project['updated_at']}")
         lines.append("")
 
-    if not experiments:
+    links = _scenario_experiment_links(scenario_runs, experiments)
+    scenario_experiment_ids = {
+        str(exp.get("id"))
+        for linked in links.values()
+        for exp in linked
+    }
+    run_experiments = [
+        exp
+        for exp in experiments
+        if str(exp.get("id")) not in scenario_experiment_ids
+    ]
+
+    if not run_experiments:
         lines.append("No experiments recorded yet.")
         lines.append("")
-        scenario_md = format_scenarios_markdown(scenario_runs)
-        if scenario_md:
-            lines.append(scenario_md.rstrip("\n"))
-        return "\n".join(lines).rstrip() + "\n"
-
-    lines.extend(
-        [
-            "## Overview",
-            "",
-            "| Iter | Defender detection string | Trigger | Hypothesis | Reason |",
-            "| --- | --- | --- | --- | --- |",
-        ]
-    )
-    for exp in experiments:
-        lines.append(
-            "| "
-            + " | ".join(
-                [
-                    _md_cell(exp.get("iteration")),
-                    _md_cell(detection_string(exp.get("exploration_result"))),
-                    _md_cell(_detection_trigger_cell(exp)),
-                    _md_cell(_hypothesis_cell(exp)),
-                    _md_cell(exp.get("decision_reason") or "-"),
-                ]
-            )
-            + " |"
-        )
-    lines.append("")
-
-    for exp in experiments:
-        decision = str(exp.get("decision") or exp.get("state") or "pending").upper()
-        lines.extend([f"## Experiment {exp.get('iteration')} — {decision}", ""])
-        lines.append(f"- **Created:** {exp.get('created_at') or '-'}")
-        lines.append(f"- **State:** {exp.get('state') or '-'}")
-        lines.append(f"- **Base commit:** `{exp.get('base_commit') or '-'}`")
-        lines.append(f"- **Candidate commit:** `{exp.get('candidate_commit') or '-'}`")
-        lines.append(f"- **Decision:** {exp.get('decision') or '-'}")
-        lines.append(f"- **Decision reason:** {_one_line(exp.get('decision_reason') or '-')}")
+    else:
+        lines.extend(["## Overview", ""])
+        lines.extend(_overview_table_lines(run_experiments))
         lines.append("")
+        for exp in run_experiments:
+            runs = oracle_runs.get(exp.get("id")) if exp.get("id") is not None else None
+            lines.extend(_render_experiment_details(exp, runs, level=2))
 
-        lines.extend(["### Phase 1 — Exploration (baseline detection)", ""])
-        if exp.get("exploration_result"):
-            lines.extend(_render_metrics(exp.get("exploration_result")))
-        else:
-            lines.append("No baseline result recorded.")
-        lines.append("")
-
-        lines.extend(["### Phase 2 — Analysis (hypothesis)", ""])
-        lines.extend(_render_hypothesis(exp.get("hypothesis")))
-        lines.append("")
-
-        lines.extend(["### Phase 3 — Implementation", ""])
-        implementation = str(exp.get("implementation") or "").strip()
-        if implementation:
-            lines.append(implementation)
-        else:
-            lines.append("No implementation recorded.")
-        patch_lines = _render_patch(exp.get("patch_reference"))
-        if patch_lines:
-            lines.append("")
-            lines.extend(patch_lines)
-        lines.append("")
-
-        lines.extend(["### Phase 4 — Build, functionality and verification", ""])
-        verification = _load(exp.get("verification_result"))
-        functionality = _load(exp.get("functionality_result"))
-        if isinstance(functionality, dict) and functionality:
-            for side in ("baseline", "candidate"):
-                if functionality.get(side):
-                    lines.extend([f"**{side.capitalize()} functionality check:**", ""])
-                    lines.extend(_render_functionality(functionality[side]))
-                    lines.append("")
-        if isinstance(verification, dict):
-            if verification.get("comparison"):
-                comp = verification["comparison"]
-                accepted = comp.get("accepted")
-                lines.append(
-                    f"- **Comparison:** {'accepted' if accepted else 'rejected'} — "
-                    f"{_one_line(comp.get('reason') or '-')}"
-                )
-            candidate_func = verification.get("functionality")
-            if candidate_func:
-                lines.extend(["", "**Candidate functionality check:**", ""])
-                lines.extend(_render_functionality(candidate_func))
-            if verification.get("build_output"):
-                lines.extend(["", "**Build failed:**", ""])
-                lines.extend(_fenced(verification["build_output"], "text"))
-            if verification.get("test_output"):
-                lines.extend(["", "**Tests failed:**", ""])
-                lines.extend(_fenced(verification["test_output"], "text"))
-            if verification.get("candidate") is not None:
-                lines.extend(["", "**Candidate detection:**", ""])
-                lines.extend(_render_metrics(verification.get("candidate")))
-        else:
-            lines.append("No verification recorded.")
-        lines.append("")
-
-        lines.extend(["### Phase 5 — Decision", ""])
-        lines.append(f"- **Final state:** {exp.get('state') or '-'}")
-        lines.append(f"- **Decision:** {exp.get('decision') or '-'}")
-        lines.append(f"- **Reason:** {_one_line(exp.get('decision_reason') or '-')}")
-        lines.append("")
-
-        runs = oracle_runs.get(exp.get("id")) if exp.get("id") is not None else None
-        if runs:
-            lines.extend(_render_oracle_runs(runs))
-            lines.append("")
-
-    scenario_md = format_scenarios_markdown(scenario_runs)
+    scenario_md = format_scenarios_markdown(scenario_runs, experiments, oracle_runs)
     if scenario_md:
         lines.append(scenario_md.rstrip("\n"))
-        lines.append("")
-
     return "\n".join(lines).rstrip() + "\n"

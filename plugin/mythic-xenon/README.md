@@ -10,6 +10,7 @@ the **httpx** C2 profile.
 | `callback.py` | `mythic-xenon` / `mythic` callback plugin: queries Mythic's Hasura GraphQL API and detects new callbacks/sessions for `functionality_check`, and runs Xenon scenario commands through Mythic tasking for `c2_scenarios`. |
 | `build_mythic_payload.py` | Builds a Xenon (httpx) payload through the Mythic REST/GraphQL API, polls until the build finishes, and optionally downloads the resulting exe/dll/shellcode. |
 | `agent_compile.py` | Entry-point wrapper around `build_mythic_payload.py` (same role as AdaptixC2's `agent_compile.py`). |
+| `mythic_common.py` | Shared helpers for the Mythic `start_c2.py` scripts; imported by both `mythic-xenon` and `mythic-nomadx`. |
 | `requirements.txt` | Third-party Python dependencies for `callback.py` and `build_mythic_payload.py` (`python-dotenv`, `requests`). |
 | `config.json` | Example MutaGen-ICE project config using the running Mythic/Xenon install. |
 | `interfacing.md` | Notes about the Mythic API endpoints used. |

@@ -19,8 +19,9 @@ from pathlib import Path
 from typing import Any
 
 PLUGIN_DIR = Path(__file__).resolve().parent
-if str(PLUGIN_DIR.parent) not in sys.path:
-    sys.path.insert(0, str(PLUGIN_DIR.parent))
+for path in (PLUGIN_DIR.parent, PLUGIN_DIR):
+    if str(path) not in sys.path:
+        sys.path.insert(0, str(path))
 
 from c2_common import (  # noqa: E402
     build_command,

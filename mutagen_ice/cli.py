@@ -85,7 +85,11 @@ def _main(argv: list[str] | None = None) -> int:
     args = p.parse_args(argv)
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-    cfg = load_config(args.config)
+    try:
+        cfg = load_config(args.config)
+    except FileNotFoundError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
 
     if args.cmd == "delete":
         if not args.yes and input(f"Delete project '{cfg.project_id}' incl. {cfg.work_dir}? [y/N] ").lower() != "y":

@@ -75,6 +75,14 @@ def test_cli_catches_keyboard_interrupt_without_traceback(tmp_path, monkeypatch,
     assert "Traceback" not in captured.err
 
 
+def test_cli_missing_config_prints_error_without_traceback(tmp_path, capsys):
+    missing = tmp_path / "does-not-exist.json"
+    assert main(["report", str(missing)]) == 1
+    captured = capsys.readouterr()
+    assert f"error: no config file or registered project named {str(missing)!r}" in captured.err
+    assert "Traceback" not in captured.err
+
+
 def test_cli_scenario_requires_completed_run(tmp_path, capsys):
     cfg_path, _repo, _work = _write_config(
         tmp_path,

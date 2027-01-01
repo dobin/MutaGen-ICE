@@ -21,6 +21,34 @@ def looks_like_threat_name(title: str) -> bool:
     return bool(_THREAT_NAME_RE.match(title.strip()))
 
 
+def _alert_threat_names(alert: dict) -> list[str]:
+    """Candidate threat names from an alert's title, fields and raw payload."""
+    names: list[str] = []
+
+    def add(value) -> None:
+        if isinstance(value, str):
+            value = value.strip()
+            if value and value not in names:
+                names.append(value)
+
+    add(alert.get("title"))
+    for key in ("threat_name", "threatName", "threatDisplayName"):
+        add(alert.get(key))
+
+    raw = alert.get("raw")
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except (TypeError, ValueError):
+            raw = None
+    if isinstance(raw, dict):
+        # Graph alerts_v2 uses threatDisplayName; Defender local events use
+        # "Threat Name" in their raw event JSON.
+        for key in ("threatDisplayName", "Threat Name", "threatName", "threat_name"):
+            add(raw.get(key))
+    return names
+
+
 class ThreatIntel:
     """Best-effort lookup of Defender threat names in the defendersearch API.
 
@@ -43,12 +71,25 @@ class ThreatIntel:
         self._load_cache()
 
     def enrich_alerts(self, alerts: list[dict]) -> None:
-        """Attach a ``threat`` object to every alert whose title is a threat name."""
+        """Attach a ``threat`` object to alerts carrying a Defender threat name.
+
+        Prefer the alert title, but also inspect structured metadata and the
+        raw vendor payload. MDE cloud alerts use human titles such as
+        "An active 'Bearfoos' malware was blocked" while the actual Defender
+        threat name is in ``threatDisplayName``; promote that name to the title
+        so reports and further processing see the Defender threat name.
+        """
         for alert in alerts:
+            threat_name = next(
+                (name for name in _alert_threat_names(alert) if looks_like_threat_name(name)),
+                None,
+            )
+            if threat_name is None:
+                continue
             title = alert.get("title")
             if not isinstance(title, str) or not looks_like_threat_name(title):
-                continue
-            info = self.lookup(title)
+                alert["title"] = threat_name
+            info = self.lookup(threat_name)
             if info:
                 alert["threat"] = info
 

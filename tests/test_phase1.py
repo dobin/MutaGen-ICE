@@ -147,6 +147,32 @@ def test_threat_intel_enriches_alerts(monkeypatch, tmp_path):
     assert len(calls) == 1
 
 
+def test_threat_intel_enriches_mde_cloud_alerts_from_raw_threat_name(monkeypatch, tmp_path):
+    import mutagen_ice.threat_intel as ti
+
+    calls = []
+    payload = _threat_payload("Trojan:Win32/Bearfoos.B!ml")
+    payload["family"] = "Bearfoos"
+
+    def fake_urlopen(request, timeout=None):
+        calls.append(request.full_url)
+        return _FakeResponse(json.dumps(payload).encode())
+
+    monkeypatch.setattr(ti.urllib.request, "urlopen", fake_urlopen)
+    intel = ThreatIntel(cache_path=tmp_path / "cache.json")
+    alerts = [{
+        "source": "MDE Cloud Plugin",
+        "title": "An active 'Bearfoos' malware was blocked",
+        "raw": json.dumps({"threatDisplayName": "Trojan:Win32/Bearfoos.B!ml"}),
+    }]
+    intel.enrich_alerts(alerts)
+
+    assert alerts[0]["title"] == "Trojan:Win32/Bearfoos.B!ml"
+    assert alerts[0]["threat"]["name"] == "Trojan:Win32/Bearfoos.B!ml"
+    assert alerts[0]["threat"]["family"] == "Bearfoos"
+    assert "threat_name=Trojan%3AWin32%2FBearfoos.B%21ml" in calls[0]
+
+
 def test_threat_intel_caches_and_persists(monkeypatch, tmp_path):
     import mutagen_ice.threat_intel as ti
 
